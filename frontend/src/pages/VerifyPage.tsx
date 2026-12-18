@@ -186,11 +186,11 @@ export function VerifyPage() {
             <DemoDataBadge />
           </div>
           <p className="mt-2 mb-1 text-base font-bold">
-            ParkEase Nagpur does not show live availability.
+            ParkEase Nagpur does not show real-time occupancy or instant space counts.
           </p>
           <p className="m-0 text-base">
             Statuses are time-stamped reports — never real-time sensors,
-            guaranteed spaces, or official legal clearance. Lane conditions can
+            guaranteed spaces, or official clearance. Lane conditions can
             change after a check, so always read posted local signs on arrival.
           </p>
         </aside>

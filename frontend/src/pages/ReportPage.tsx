@@ -22,6 +22,7 @@ import type {
   ReportType,
 } from "../types/spot";
 import { DemoDataBadge } from "../components/DemoDataBanner";
+import { useFeedback } from "../context/FeedbackContext";
 
 interface ReportOption {
   value: ReportType;
@@ -40,6 +41,7 @@ type PageLoadState = "loading" | "ready" | "not_found" | "error";
 
 export function ReportPage() {
   const { id } = useParams<{ id: string }>();
+  const { showToast, openDialog } = useFeedback();
   const [loadState, setLoadState] = useState<PageLoadState>("loading");
   const [spot, setSpot] = useState<ParkingSpot | null>(null);
   const [loadError, setLoadError] = useState<string>("");
@@ -102,16 +104,27 @@ export function ReportPage() {
         deviceId,
       });
       setSubmitted(response);
+      showToast({
+        variant: "success",
+        title: "Queued for review",
+        message: "The listing stays unchanged until reviewed.",
+      });
     } catch (err: unknown) {
       if (err instanceof RateLimitError) {
         setIsRateLimited(true);
         setSubmitError(err.message);
+        openDialog({
+          variant: "rate_limit",
+          title: "Please wait before reporting again",
+          message: "Please wait 10 minutes before reporting this lane again.",
+        });
       } else {
-        setSubmitError(
+        const msg =
           err instanceof Error
             ? err.message
-            : "Could not send your report. Check your connection and try again."
-        );
+            : "Could not send your report. Check your connection and try again.";
+        setSubmitError(msg);
+        showToast({ variant: "error", title: "Could not send report", message: msg });
       }
     } finally {
       setIsSubmitting(false);

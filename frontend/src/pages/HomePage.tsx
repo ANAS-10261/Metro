@@ -16,10 +16,9 @@ import {
   SearchX,
   X,
 } from "lucide-react";
-import { fetchRecommendations, fetchSpots } from "../lib/api";
+import { fetchLandmarks, fetchRecommendations, fetchSpots } from "../lib/api";
 import {
-  DEMO_BUSY_STREET_STOP,
-  type OriginPoint,
+  type DemoLandmark,
   type ParkingSpot,
   type RecommendedSpot,
   type RulesFilter,
@@ -30,6 +29,7 @@ import { DemoDataBadge } from "../components/DemoDataBanner";
 import { RecommendationsSection } from "../components/RecommendationsSection";
 import { SpotCard } from "../components/SpotCard";
 import { SpotsMap } from "../components/SpotsMap";
+import { usePreferences } from "../context/PreferencesContext";
 
 type ViewMode = "map" | "list";
 type LoadState = "loading" | "ready" | "error";
@@ -41,13 +41,23 @@ const INITIAL_FILTERS: SpotFilters = {
   rules: "all",
 };
 
+/**
+ * Explore / Home screen:
+ * - Mobile 390px: stacked controls with Map/List toggle
+ * - Desktop 1440px (lg+): filters on top, list on left, sticky map on right
+ */
 export function HomePage() {
+  const {
+    origin,
+    isUsingBrowserLocation,
+    setOriginPoint,
+    resetOriginToDharampeth,
+  } = usePreferences();
+
   const [selectedVehicle, setSelectedVehicle] = useState<SelectedVehicle>("4W");
-  const [activeOrigin, setActiveOrigin] = useState<OriginPoint>(
-    DEMO_BUSY_STREET_STOP
-  );
-  const [isUsingLiveLocation, setIsUsingLiveLocation] =
-    useState<boolean>(false);
+  const [landmarks, setLandmarks] = useState<DemoLandmark[]>([]);
+  const [selectedLandmarkId, setSelectedLandmarkId] =
+    useState<string>("main-road-stop");
   const [isLocating, setIsLocating] = useState<boolean>(false);
   const [locationNotice, setLocationNotice] = useState<string>("");
 
@@ -80,8 +90,7 @@ export function HomePage() {
     setLocationNotice("");
 
     if (typeof navigator === "undefined" || !("geolocation" in navigator)) {
-      setActiveOrigin(DEMO_BUSY_STREET_STOP);
-      setIsUsingLiveLocation(false);
+      resetOriginToDharampeth();
       setLocationNotice(
         "Browser location isn't available on this device. Falling back to Demo busy-street stop in Dharampeth."
       );
@@ -92,20 +101,21 @@ export function HomePage() {
     navigator.geolocation.getCurrentPosition(
       (position) => {
         setIsLocating(false);
-        setActiveOrigin({
-          name: "Your current location",
-          lat: Number(position.coords.latitude.toFixed(6)),
-          lng: Number(position.coords.longitude.toFixed(6)),
-        });
-        setIsUsingLiveLocation(true);
+        setOriginPoint(
+          {
+            name: "Your current location",
+            lat: Number(position.coords.latitude.toFixed(6)),
+            lng: Number(position.coords.longitude.toFixed(6)),
+          },
+          true
+        );
         setLocationNotice(
           "Using your current location to calculate walking distances to Dharampeth demo side lanes."
         );
       },
       (err) => {
         setIsLocating(false);
-        setActiveOrigin(DEMO_BUSY_STREET_STOP);
-        setIsUsingLiveLocation(false);
+        resetOriginToDharampeth();
         const reason =
           err.code === err.PERMISSION_DENIED
             ? "Location access was denied."
@@ -120,17 +130,42 @@ export function HomePage() {
         maximumAge: 60_000,
       }
     );
-  }, []);
+  }, [resetOriginToDharampeth, setOriginPoint]);
 
-  const resetToDemoStop = useCallback(() => {
-    setActiveOrigin(DEMO_BUSY_STREET_STOP);
-    setIsUsingLiveLocation(false);
+  const handleResetDemoStop = useCallback(() => {
+    resetOriginToDharampeth();
+    setSelectedLandmarkId("main-road-stop");
     setLocationNotice(
       "Switched back to Demo busy-street stop on Dharampeth main road."
     );
+  }, [resetOriginToDharampeth]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    fetchLandmarks(controller.signal)
+      .then((res) => setLandmarks(res.landmarks))
+      .catch(() => {
+        // Landmarks are optional; default stop still works
+      });
+    return () => controller.abort();
   }, []);
 
-  // Fetch top 3 recommendations for the selected vehicle & active origin
+  const handleSelectLandmark = useCallback(
+    (landmarkId: string) => {
+      setSelectedLandmarkId(landmarkId);
+      const found = landmarks.find((l) => l.id === landmarkId);
+      if (!found) return;
+      setOriginPoint(
+        { name: found.name, lat: found.lat, lng: found.lng },
+        false
+      );
+      setLocationNotice(
+        `Ranking side lanes by walking distance to ${found.name} (Demo destination).`
+      );
+    },
+    [landmarks, setOriginPoint]
+  );
+
   useEffect(() => {
     const controller = new AbortController();
     setRecsLoading(true);
@@ -138,8 +173,8 @@ export function HomePage() {
 
     fetchRecommendations(
       {
-        lat: activeOrigin.lat,
-        lng: activeOrigin.lng,
+        lat: origin.lat,
+        lng: origin.lng,
         vehicle: selectedVehicle,
       },
       controller.signal
@@ -163,16 +198,15 @@ export function HomePage() {
     return () => {
       controller.abort();
     };
-  }, [activeOrigin.lat, activeOrigin.lng, selectedVehicle, reloadCounter]);
+  }, [origin.lat, origin.lng, selectedVehicle, reloadCounter]);
 
-  // Fetch filtered side lanes for Map / List
   useEffect(() => {
     const controller = new AbortController();
     setLoadState("loading");
     setErrorMessage("");
 
     const timerId = window.setTimeout(() => {
-      fetchSpots(filters, activeOrigin, controller.signal)
+      fetchSpots(filters, origin, controller.signal)
         .then((data) => {
           setSpots(data.spots);
           setLoadState("ready");
@@ -194,101 +228,125 @@ export function HomePage() {
       window.clearTimeout(timerId);
       controller.abort();
     };
-  }, [filters, activeOrigin, reloadCounter]);
+  }, [filters, origin, reloadCounter]);
 
   return (
-    <main className="mx-auto max-w-3xl px-4 py-4">
-      {/* Top controls: Vehicle selector + Find parking near me */}
+    <main className="mx-auto max-w-7xl px-4 py-4">
+      {/* Top Filters & Controls Bar (full width on Desktop 1440) */}
       <section
-        aria-label="Vehicle and location controls"
-        className="mb-6 space-y-3 rounded-2xl border p-4"
+        aria-label="Vehicle, location, search, and filters"
+        className="mb-6 space-y-4 rounded-2xl border p-4"
         style={{
           backgroundColor: "var(--color-bg-surface)",
           borderColor: "var(--color-border-card)",
         }}
       >
-        <div>
-          <p
-            id="vehicle-selector-label"
-            className="mt-0 mb-2 text-sm font-bold"
-            style={{ color: "var(--color-text-secondary)" }}
-          >
-            What are you driving?
-          </p>
-          <div
-            role="group"
-            aria-labelledby="vehicle-selector-label"
-            className="grid grid-cols-2 gap-2 rounded-2xl p-1"
-            style={{ backgroundColor: "var(--color-bg-surface-muted)" }}
-          >
-            <button
-              type="button"
-              aria-pressed={selectedVehicle === "2W"}
-              onClick={() => setSelectedVehicle("2W")}
-              className="tap-target inline-flex items-center justify-center gap-2 rounded-xl px-2 text-sm font-bold sm:px-4 sm:text-base"
-              style={
-                selectedVehicle === "2W"
-                  ? {
-                      backgroundColor: "var(--color-header-bg)",
-                      color: "var(--color-header-text)",
-                    }
-                  : {
-                      backgroundColor: "transparent",
-                      color: "var(--color-text-primary)",
-                    }
-              }
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-12 lg:items-end">
+          {/* Vehicle selector */}
+          <div className="lg:col-span-4">
+            <p
+              id="vehicle-selector-label"
+              className="mt-0 mb-1.5 text-sm font-bold"
+              style={{ color: "var(--color-text-secondary)" }}
             >
-              <Bike className="h-5 w-5 shrink-0" aria-hidden="true" />
-              <span>Two-wheeler</span>
-            </button>
-
-            <button
-              type="button"
-              aria-pressed={selectedVehicle === "4W"}
-              onClick={() => setSelectedVehicle("4W")}
-              className="tap-target inline-flex items-center justify-center gap-2 rounded-xl px-2 text-sm font-bold sm:px-4 sm:text-base"
-              style={
-                selectedVehicle === "4W"
-                  ? {
-                      backgroundColor: "var(--color-header-bg)",
-                      color: "var(--color-header-text)",
-                    }
-                  : {
-                      backgroundColor: "transparent",
-                      color: "var(--color-text-primary)",
-                    }
-              }
+              वाहन निवडा · What are you driving?
+            </p>
+            <div
+              role="group"
+              aria-labelledby="vehicle-selector-label"
+              className="grid grid-cols-2 gap-2 rounded-2xl p-1"
+              style={{ backgroundColor: "var(--color-bg-surface-muted)" }}
             >
-              <Car className="h-5 w-5 shrink-0" aria-hidden="true" />
-              <span>Car</span>
-            </button>
-          </div>
-        </div>
-
-        {/* Active origin + Find parking near me button */}
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex items-start gap-2">
-            <MapPin
-              className="mt-0.5 h-5 w-5 shrink-0"
-              style={{ color: "var(--color-accent)" }}
-              aria-hidden="true"
-            />
-            <div>
-              <p className="m-0 text-base font-bold leading-tight">
-                {activeOrigin.name}
-              </p>
-              <p
-                className="m-0 text-sm"
-                style={{ color: "var(--color-text-secondary)" }}
+              <button
+                type="button"
+                aria-pressed={selectedVehicle === "2W"}
+                onClick={() => setSelectedVehicle("2W")}
+                className="tap-target inline-flex items-center justify-center gap-2 rounded-xl px-2 text-sm font-bold sm:px-4 sm:text-base"
+                style={
+                  selectedVehicle === "2W"
+                    ? {
+                        backgroundColor: "var(--color-header-bg)",
+                        color: "var(--color-header-text)",
+                      }
+                    : {
+                        backgroundColor: "transparent",
+                        color: "var(--color-text-primary)",
+                      }
+                }
               >
-                {isUsingLiveLocation
-                  ? "Distances measured from your browser location"
-                  : "Main road, Dharampeth · Fixed demo reference stop"}
-              </p>
+                <Bike className="h-5 w-5 shrink-0" aria-hidden="true" />
+                <span>Two-wheeler</span>
+              </button>
+
+              <button
+                type="button"
+                aria-pressed={selectedVehicle === "4W"}
+                onClick={() => setSelectedVehicle("4W")}
+                className="tap-target inline-flex items-center justify-center gap-2 rounded-xl px-2 text-sm font-bold sm:px-4 sm:text-base"
+                style={
+                  selectedVehicle === "4W"
+                    ? {
+                        backgroundColor: "var(--color-header-bg)",
+                        color: "var(--color-header-text)",
+                      }
+                    : {
+                        backgroundColor: "transparent",
+                        color: "var(--color-text-primary)",
+                      }
+                }
+              >
+                <Car className="h-5 w-5 shrink-0" aria-hidden="true" />
+                <span>Car</span>
+              </button>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          {/* Search box */}
+          <div className="lg:col-span-4">
+            <label
+              htmlFor="spot-search"
+              className="mb-1.5 block text-sm font-bold"
+              style={{ color: "var(--color-text-secondary)" }}
+            >
+              पार्किंग शोधा · Search side lanes
+            </label>
+            <div className="relative">
+              <Search
+                className="pointer-events-none absolute top-1/2 left-4 h-5 w-5 -translate-y-1/2"
+                style={{ color: "var(--color-text-secondary)" }}
+                aria-hidden="true"
+              />
+              <input
+                id="spot-search"
+                type="search"
+                value={filters.q}
+                onChange={(e) =>
+                  setFilters((prev) => ({ ...prev, q: e.target.value }))
+                }
+                placeholder="Search lane name or rules..."
+                className="tap-target w-full rounded-xl border pr-12 pl-12 text-base"
+                style={{
+                  backgroundColor: "var(--color-bg-page)",
+                  borderColor: "var(--color-border-subtle)",
+                  color: "var(--color-text-primary)",
+                }}
+              />
+              {filters.q && (
+                <button
+                  type="button"
+                  onClick={() => setFilters((prev) => ({ ...prev, q: "" }))}
+                  aria-label="Clear search text"
+                  className="tap-target absolute top-1/2 right-1 flex -translate-y-1/2 items-center justify-center rounded-lg"
+                  style={{ color: "var(--color-text-secondary)" }}
+                >
+                  <X className="h-5 w-5" aria-hidden="true" />
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Location button */}
+          <div className="flex flex-wrap items-center gap-2 lg:col-span-4 lg:justify-end">
             <button
               type="button"
               onClick={handleFindNearMe}
@@ -315,10 +373,10 @@ export function HomePage() {
               )}
             </button>
 
-            {isUsingLiveLocation && (
+            {isUsingBrowserLocation && (
               <button
                 type="button"
-                onClick={resetToDemoStop}
+                onClick={handleResetDemoStop}
                 className="tap-target inline-flex w-full items-center justify-center gap-1 rounded-xl border px-3 text-sm font-bold sm:w-auto"
                 style={{
                   backgroundColor: "var(--color-bg-surface)",
@@ -326,78 +384,15 @@ export function HomePage() {
                   color: "var(--color-text-primary)",
                 }}
               >
-                <span>Use Demo stop</span>
+                <span>Use Dharampeth stop</span>
               </button>
             )}
           </div>
         </div>
 
-        {locationNotice && (
-          <div
-            role="status"
-            aria-live="polite"
-            className="flex items-start gap-2 rounded-xl border px-3 py-2 text-sm font-medium"
-            style={{
-              backgroundColor: "var(--color-demo-banner-bg)",
-              borderColor: "var(--color-demo-banner-border)",
-              color: "var(--color-demo-text)",
-            }}
-          >
-            <Info className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-            <span>{locationNotice}</span>
-          </div>
-        )}
-      </section>
-
-      {/* Best nearby side lanes (Top 3 recommendations) */}
-      <RecommendationsSection
-        vehicle={selectedVehicle}
-        recommendations={recommendations}
-        isLoading={recsLoading}
-        error={recsError}
-      />
-
-      {/* Search & Filters for browsing all Dharampeth side lanes */}
-      <section aria-label="Search and filter side lanes" className="space-y-3">
-        <div className="relative">
-          <label htmlFor="spot-search" className="sr-only">
-            Search side lanes in Dharampeth
-          </label>
-          <Search
-            className="pointer-events-none absolute top-1/2 left-4 h-5 w-5 -translate-y-1/2"
-            style={{ color: "var(--color-text-secondary)" }}
-            aria-hidden="true"
-          />
-          <input
-            id="spot-search"
-            type="search"
-            value={filters.q}
-            onChange={(e) =>
-              setFilters((prev) => ({ ...prev, q: e.target.value }))
-            }
-            placeholder="Search side lanes or rules in Dharampeth..."
-            className="tap-target w-full rounded-xl border pr-12 pl-12 text-base"
-            style={{
-              backgroundColor: "var(--color-bg-surface)",
-              borderColor: "var(--color-border-subtle)",
-              color: "var(--color-text-primary)",
-            }}
-          />
-          {filters.q && (
-            <button
-              type="button"
-              onClick={() => setFilters((prev) => ({ ...prev, q: "" }))}
-              aria-label="Clear search text"
-              className="tap-target absolute top-1/2 right-1 flex -translate-y-1/2 items-center justify-center rounded-lg"
-              style={{ color: "var(--color-text-secondary)" }}
-            >
-              <X className="h-5 w-5" aria-hidden="true" />
-            </button>
-          )}
-        </div>
-
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-          <div>
+        {/* Filter selects + reference stop strip */}
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 lg:grid-cols-12 lg:items-end">
+          <div className="lg:col-span-3">
             <label
               htmlFor="filter-distance"
               className="mb-1 block text-sm font-semibold"
@@ -416,7 +411,7 @@ export function HomePage() {
               }
               className="tap-target w-full rounded-xl border px-3 text-base font-medium"
               style={{
-                backgroundColor: "var(--color-bg-surface)",
+                backgroundColor: "var(--color-bg-page)",
                 borderColor: "var(--color-border-subtle)",
                 color: "var(--color-text-primary)",
               }}
@@ -428,13 +423,13 @@ export function HomePage() {
             </select>
           </div>
 
-          <div>
+          <div className="lg:col-span-3">
             <label
               htmlFor="filter-vehicle"
               className="mb-1 block text-sm font-semibold"
               style={{ color: "var(--color-text-secondary)" }}
             >
-              Vehicle
+              Vehicle filter
             </label>
             <select
               id="filter-vehicle"
@@ -447,7 +442,7 @@ export function HomePage() {
               }
               className="tap-target w-full rounded-xl border px-3 text-base font-medium"
               style={{
-                backgroundColor: "var(--color-bg-surface)",
+                backgroundColor: "var(--color-bg-page)",
                 borderColor: "var(--color-border-subtle)",
                 color: "var(--color-text-primary)",
               }}
@@ -458,7 +453,7 @@ export function HomePage() {
             </select>
           </div>
 
-          <div>
+          <div className="lg:col-span-3">
             <label
               htmlFor="filter-rules"
               className="mb-1 block text-sm font-semibold"
@@ -477,7 +472,7 @@ export function HomePage() {
               }
               className="tap-target w-full rounded-xl border px-3 text-base font-medium"
               style={{
-                backgroundColor: "var(--color-bg-surface)",
+                backgroundColor: "var(--color-bg-page)",
                 borderColor: "var(--color-border-subtle)",
                 color: "var(--color-text-primary)",
               }}
@@ -488,13 +483,76 @@ export function HomePage() {
               <option value="free_and_public">Free + Public lane</option>
             </select>
           </div>
+
+          <div className="lg:col-span-3">
+            <label
+              htmlFor="destination-landmark"
+              className="mb-1 block text-sm font-semibold"
+              style={{ color: "var(--color-text-secondary)" }}
+            >
+              गंतव्य · Destination (demo)
+            </label>
+            <div className="relative">
+              <MapPin
+                className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2"
+                style={{ color: "var(--color-accent)" }}
+                aria-hidden="true"
+              />
+              <select
+                id="destination-landmark"
+                value={isUsingBrowserLocation ? "__browser__" : selectedLandmarkId}
+                onChange={(e) => {
+                  if (e.target.value !== "__browser__") {
+                    handleSelectLandmark(e.target.value);
+                  }
+                }}
+                className="tap-target w-full rounded-xl border pr-3 pl-9 text-base font-medium"
+                style={{
+                  backgroundColor: "var(--color-bg-page)",
+                  borderColor: "var(--color-border-subtle)",
+                  color: "var(--color-text-primary)",
+                }}
+              >
+                {isUsingBrowserLocation && (
+                  <option value="__browser__">Your current location</option>
+                )}
+                {landmarks.length > 0 ? (
+                  landmarks.map((lm) => (
+                    <option key={lm.id} value={lm.id}>
+                      {lm.name}
+                    </option>
+                  ))
+                ) : (
+                  <option value="main-road-stop">
+                    Dharampeth main road stop
+                  </option>
+                )}
+              </select>
+            </div>
+          </div>
         </div>
 
-        {/* Map / List segmented toggle */}
+        {locationNotice && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="flex items-start gap-2 rounded-xl border px-3 py-2 text-sm font-medium"
+            style={{
+              backgroundColor: "var(--color-demo-banner-bg)",
+              borderColor: "var(--color-demo-banner-border)",
+              color: "var(--color-demo-text)",
+            }}
+          >
+            <Info className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>{locationNotice}</span>
+          </div>
+        )}
+
+        {/* Mobile-only Map / List toggle (Desktop 1440 shows List on left + Map on right) */}
         <div
           role="group"
           aria-label="Switch between map and list view"
-          className="grid grid-cols-2 gap-2 rounded-2xl p-1"
+          className="grid grid-cols-2 gap-2 rounded-2xl p-1 lg:hidden"
           style={{ backgroundColor: "var(--color-bg-surface-muted)" }}
         >
           <button
@@ -541,186 +599,183 @@ export function HomePage() {
         </div>
       </section>
 
-      {/* Results header */}
-      <div className="mt-4 mb-3 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-3">
-          <h2 className="m-0 text-lg font-bold">All side lanes nearby</h2>
-          <Link
-            to="/verify"
-            className="tap-target inline-flex items-center gap-1 rounded-lg px-2 text-sm font-semibold underline"
-            style={{ color: "var(--color-text-secondary)" }}
-          >
-            <HelpCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
-            <span>How we verify</span>
-          </Link>
-        </div>
-        <span
-          className="text-sm font-semibold"
-          style={{ color: "var(--color-text-secondary)" }}
-          aria-live="polite"
+      {/* Main content: Desktop 1440 split view (List Left / Sticky Map Right) */}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 lg:items-start">
+        {/* Left column: Recommendations + Side lanes list */}
+        <div
+          className={`lg:col-span-6 ${
+            viewMode === "map" ? "hidden lg:block" : "block"
+          }`}
         >
-          {loadState === "loading" && "Checking..."}
-          {loadState === "error" && "Couldn't load"}
-          {loadState === "ready" &&
-            `${spots.length} ${spots.length === 1 ? "result" : "results"}`}
-        </span>
-      </div>
+          <RecommendationsSection
+            vehicle={selectedVehicle}
+            recommendations={recommendations}
+            isLoading={recsLoading}
+            error={recsError}
+          />
 
-      {/* Loading state */}
-      {loadState === "loading" && (
-        <section aria-label="Loading side lanes" className="space-y-3">
-          <div
-            className="rounded-2xl border p-6 text-center"
-            style={{
-              backgroundColor: "var(--color-bg-surface)",
-              borderColor: "var(--color-border-card)",
-            }}
-          >
-            <div className="mb-2 flex justify-end">
-              <DemoDataBadge />
+          {/* Results header */}
+          <div className="mt-4 mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <h2 className="m-0 text-lg font-bold">All side lanes nearby</h2>
+              <Link
+                to="/verify"
+                className="tap-target inline-flex items-center gap-1 rounded-lg px-2 text-sm font-semibold underline"
+                style={{ color: "var(--color-text-secondary)" }}
+              >
+                <HelpCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>How we verify</span>
+              </Link>
             </div>
-            <Loader2
-              className="mx-auto h-8 w-8 animate-spin"
-              style={{ color: "var(--color-accent)" }}
-              aria-hidden="true"
-            />
-            <h3 className="mt-3 mb-1 text-xl font-bold">Loading side lanes</h3>
-            <p
-              className="m-0 text-base"
+            <span
+              className="text-sm font-semibold"
               style={{ color: "var(--color-text-secondary)" }}
+              aria-live="polite"
             >
-              Fetching the latest demo reports for Dharampeth.
-            </p>
+              {loadState === "loading" && "Checking..."}
+              {loadState === "error" && "Couldn't load"}
+              {loadState === "ready" &&
+                `${spots.length} ${spots.length === 1 ? "result" : "results"}`}
+            </span>
           </div>
 
-          {[1, 2].map((skeletonId) => (
-            <div
-              key={skeletonId}
-              aria-hidden="true"
-              className="rounded-2xl border p-4"
+          {/* Loading state */}
+          {loadState === "loading" && (
+            <section aria-label="Loading side lanes" className="space-y-3">
+              <div
+                className="rounded-2xl border p-6 text-center"
+                style={{
+                  backgroundColor: "var(--color-bg-surface)",
+                  borderColor: "var(--color-border-card)",
+                }}
+              >
+                <div className="mb-2 flex justify-end">
+                  <DemoDataBadge />
+                </div>
+                <Loader2
+                  className="mx-auto h-8 w-8 animate-spin"
+                  style={{ color: "var(--color-accent)" }}
+                  aria-hidden="true"
+                />
+                <h3 className="mt-3 mb-1 text-xl font-bold">
+                  Loading side lanes
+                </h3>
+                <p
+                  className="m-0 text-base"
+                  style={{ color: "var(--color-text-secondary)" }}
+                >
+                  Fetching the latest demo reports for Dharampeth.
+                </p>
+              </div>
+            </section>
+          )}
+
+          {/* Error state */}
+          {loadState === "error" && (
+            <section
+              role="alert"
+              className="rounded-2xl border p-6 text-center"
               style={{
                 backgroundColor: "var(--color-bg-surface)",
-                borderColor: "var(--color-border-subtle)",
+                borderColor: "var(--color-border-card)",
               }}
             >
-              <div
-                className="h-5 w-2/3 rounded"
-                style={{ backgroundColor: "var(--color-bg-surface-muted)" }}
+              <div className="mb-2 flex justify-end">
+                <DemoDataBadge />
+              </div>
+              <AlertCircle
+                className="mx-auto h-10 w-10"
+                style={{ color: "var(--color-status-full-marker)" }}
+                aria-hidden="true"
               />
-              <div
-                className="mt-3 h-4 w-1/2 rounded"
-                style={{ backgroundColor: "var(--color-bg-surface-muted)" }}
-              />
-              <div
-                className="mt-2 h-4 w-3/4 rounded"
-                style={{ backgroundColor: "var(--color-bg-surface-muted)" }}
-              />
-            </div>
-          ))}
-        </section>
-      )}
-
-      {/* Error state */}
-      {loadState === "error" && (
-        <section
-          role="alert"
-          className="rounded-2xl border p-6 text-center"
-          style={{
-            backgroundColor: "var(--color-bg-surface)",
-            borderColor: "var(--color-border-card)",
-          }}
-        >
-          <div className="mb-2 flex justify-end">
-            <DemoDataBadge />
-          </div>
-          <AlertCircle
-            className="mx-auto h-10 w-10"
-            style={{ color: "var(--color-status-full-marker)" }}
-            aria-hidden="true"
-          />
-          <h3 className="mt-3 mb-1 text-xl font-bold">
-            Couldn&apos;t load side lanes
-          </h3>
-          <p
-            className="mt-0 mb-4 text-base"
-            style={{ color: "var(--color-text-secondary)" }}
-          >
-            {errorMessage || "Check your connection, then try again."}
-          </p>
-          <button
-            type="button"
-            onClick={retryLoad}
-            className="tap-target inline-flex items-center justify-center gap-2 rounded-xl px-6 text-base font-bold"
-            style={{
-              backgroundColor: "var(--color-accent)",
-              color: "var(--color-accent-text)",
-            }}
-          >
-            <RotateCcw className="h-5 w-5" aria-hidden="true" />
-            <span>Try again</span>
-          </button>
-        </section>
-      )}
-
-      {/* Empty state */}
-      {loadState === "ready" && spots.length === 0 && (
-        <section
-          aria-label="No matching side lanes"
-          className="rounded-2xl border p-6 text-center"
-          style={{
-            backgroundColor: "var(--color-bg-surface)",
-            borderColor: "var(--color-border-card)",
-          }}
-        >
-          <div className="mb-2 flex justify-end">
-            <DemoDataBadge />
-          </div>
-          <SearchX
-            className="mx-auto h-10 w-10"
-            style={{ color: "var(--color-accent)" }}
-            aria-hidden="true"
-          />
-          <h3 className="mt-3 mb-1 text-xl font-bold">
-            No matching side lanes
-          </h3>
-          <p
-            className="mt-0 mb-4 text-base"
-            style={{ color: "var(--color-text-secondary)" }}
-          >
-            ParkEase Nagpur covers Dharampeth demo lanes. Try clearing your
-            search or filters.
-          </p>
-          {hasActiveFilters && (
-            <button
-              type="button"
-              onClick={clearFilters}
-              className="tap-target inline-flex items-center justify-center gap-2 rounded-xl px-6 text-base font-bold"
-              style={{
-                backgroundColor: "var(--color-accent)",
-                color: "var(--color-accent-text)",
-              }}
-            >
-              <X className="h-5 w-5" aria-hidden="true" />
-              <span>Clear filters</span>
-            </button>
+              <h3 className="mt-3 mb-1 text-xl font-bold">
+                Couldn&apos;t load side lanes
+              </h3>
+              <p
+                className="mt-0 mb-4 text-base"
+                style={{ color: "var(--color-text-secondary)" }}
+              >
+                {errorMessage || "Check your connection, then try again."}
+              </p>
+              <button
+                type="button"
+                onClick={retryLoad}
+                className="tap-target inline-flex items-center justify-center gap-2 rounded-xl px-6 text-base font-bold"
+                style={{
+                  backgroundColor: "var(--color-accent)",
+                  color: "var(--color-accent-text)",
+                }}
+              >
+                <RotateCcw className="h-5 w-5" aria-hidden="true" />
+                <span>Try again</span>
+              </button>
+            </section>
           )}
-        </section>
-      )}
 
-      {/* Ready state: Map or List */}
-      {loadState === "ready" && spots.length > 0 && (
-        <>
-          {viewMode === "map" ? (
-            <SpotsMap spots={spots} origin={activeOrigin} />
-          ) : (
+          {/* Empty state */}
+          {loadState === "ready" && spots.length === 0 && (
+            <section
+              aria-label="No matching side lanes"
+              className="rounded-2xl border p-6 text-center"
+              style={{
+                backgroundColor: "var(--color-bg-surface)",
+                borderColor: "var(--color-border-card)",
+              }}
+            >
+              <div className="mb-2 flex justify-end">
+                <DemoDataBadge />
+              </div>
+              <SearchX
+                className="mx-auto h-10 w-10"
+                style={{ color: "var(--color-accent)" }}
+                aria-hidden="true"
+              />
+              <h3 className="mt-3 mb-1 text-xl font-bold">
+                No matching side lanes
+              </h3>
+              <p
+                className="mt-0 mb-4 text-base"
+                style={{ color: "var(--color-text-secondary)" }}
+              >
+                ParkEase Nagpur covers Dharampeth demo lanes. Try clearing your
+                search or filters.
+              </p>
+              {hasActiveFilters && (
+                <button
+                  type="button"
+                  onClick={clearFilters}
+                  className="tap-target inline-flex items-center justify-center gap-2 rounded-xl px-6 text-base font-bold"
+                  style={{
+                    backgroundColor: "var(--color-accent)",
+                    color: "var(--color-accent-text)",
+                  }}
+                >
+                  <X className="h-5 w-5" aria-hidden="true" />
+                  <span>Clear filters</span>
+                </button>
+              )}
+            </section>
+          )}
+
+          {/* List cards */}
+          {loadState === "ready" && spots.length > 0 && (
             <section aria-label="Side lane parking list" className="space-y-3">
               {spots.map((spot) => (
                 <SpotCard key={spot.id} spot={spot} />
               ))}
             </section>
           )}
-        </>
-      )}
+        </div>
+
+        {/* Right column: Interactive Leaflet Map (always visible on Desktop 1440, toggled on Mobile) */}
+        <div
+          className={`lg:sticky lg:top-4 lg:col-span-6 ${
+            viewMode === "map" ? "block" : "hidden lg:block"
+          }`}
+        >
+          <SpotsMap spots={spots} origin={origin} />
+        </div>
+      </div>
     </main>
   );
 }

@@ -60,14 +60,16 @@ export function createSpotIcon(status: SpotStatus): L.DivIcon {
 export function createOriginIcon(): L.DivIcon {
   return L.divIcon({
     className: "parkease-leaflet-icon",
-    iconSize: [40, 40],
-    iconAnchor: [20, 20],
-    popupAnchor: [0, -20],
+    iconSize: [42, 42],
+    iconAnchor: [21, 21],
+    popupAnchor: [0, -21],
     html: `
-      <div class="parkease-marker parkease-marker--origin" aria-label="Demo busy-street stop">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"></path>
-          <circle cx="12" cy="10" r="3"></circle>
+      <div class="parkease-marker parkease-marker--origin" aria-label="Zero Mile Dharampeth stop">
+        <svg width="24" height="24" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+          <polygon points="16,3 20,10 19,23 13,23 12,10" fill="currentColor"></polygon>
+          <rect x="9" y="23" width="14" height="3" rx="1" fill="currentColor"></rect>
+          <rect x="6" y="26" width="20" height="3" rx="1" fill="currentColor"></rect>
+          <circle cx="16" cy="14" r="2.4" stroke="var(--color-header-bg)" stroke-width="2" fill="none"></circle>
         </svg>
       </div>
     `,

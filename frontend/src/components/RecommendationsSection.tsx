@@ -10,6 +10,7 @@ import {
 import type { RecommendedSpot, SelectedVehicle } from "../types/spot";
 import { formatRelativeTime } from "../lib/format";
 import { DemoDataBadge } from "./DemoDataBanner";
+import { ConfidenceBadge, RuleStateBadge } from "./RuleAndConfidenceBadges";
 import { StatusBadge } from "./StatusBadge";
 
 interface RecommendationsSectionProps {
@@ -163,6 +164,15 @@ export function RecommendationsSection({
                     <StatusBadge
                       status={spot.status}
                       label={spot.status_label}
+                    />
+                    <RuleStateBadge
+                      kind={spot.rule_state_kind}
+                      minutesUntil={spot.rule_minutes_until}
+                      compact
+                    />
+                    <ConfidenceBadge
+                      level={spot.confidence_level}
+                      label={spot.confidence_label}
                     />
                     <span
                       className="inline-flex items-center gap-1 text-sm font-medium"

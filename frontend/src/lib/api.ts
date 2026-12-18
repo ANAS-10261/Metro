@@ -2,8 +2,16 @@ import {
   DEMO_BUSY_STREET_STOP,
   type AdminReportsResponse,
   type AdminStatsResponse,
+  type AllowedVehicles,
+  type ConfirmationKind,
+  type CreateConfirmationResponse,
+  type CreateOutcomeResponse,
   type CreateReportResponse,
+  type CreateSuggestionResponse,
+  type LandmarksResponse,
+  type MyReportsResponse,
   type OriginPoint,
+  type OutcomeKind,
   type RecommendationsResponse,
   type ReportType,
   type ReviewReportResponse,
@@ -207,4 +215,125 @@ export async function reviewAdminReport(
   }
 
   return (await response.json()) as ReviewReportResponse;
+}
+
+export async function fetchMyReports(
+  deviceId: string,
+  signal?: AbortSignal
+): Promise<MyReportsResponse> {
+  const params = new URLSearchParams({ device_id: deviceId });
+  const response = await fetch(
+    `${API_BASE_URL}/api/reports/mine?${params.toString()}`,
+    { signal }
+  );
+  if (!response.ok) {
+    throw new Error(`Failed to load your reports (HTTP ${response.status})`);
+  }
+  return (await response.json()) as MyReportsResponse;
+}
+
+export async function submitLaneSuggestion(input: {
+  landmark: string;
+  vehicleType: AllowedVehicles;
+  rules: string;
+  photoName: string | null;
+  deviceId: string;
+}): Promise<CreateSuggestionResponse> {
+  const response = await fetch(`${API_BASE_URL}/api/suggestions`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      landmark: input.landmark,
+      vehicle_type: input.vehicleType,
+      rules: input.rules,
+      photo_name: input.photoName,
+      device_id: input.deviceId,
+    }),
+  });
+
+  if (!response.ok) {
+    let detail = `Could not send suggestion (HTTP ${response.status}).`;
+    try {
+      const body = (await response.json()) as { detail?: string };
+      if (body.detail) detail = body.detail;
+    } catch {
+      // Keep default message
+    }
+    throw new Error(detail);
+  }
+
+  return (await response.json()) as CreateSuggestionResponse;
+}
+
+export async function fetchLandmarks(
+  signal?: AbortSignal
+): Promise<LandmarksResponse> {
+  const response = await fetch(`${API_BASE_URL}/api/landmarks`, { signal });
+  if (!response.ok) {
+    throw new Error(`Failed to load landmarks (HTTP ${response.status})`);
+  }
+  return (await response.json()) as LandmarksResponse;
+}
+
+export async function submitConfirmation(input: {
+  spotId: number;
+  kind: ConfirmationKind;
+  deviceId: string;
+}): Promise<CreateConfirmationResponse> {
+  const response = await fetch(`${API_BASE_URL}/api/confirmations`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      spot_id: input.spotId,
+      kind: input.kind,
+      device_id: input.deviceId,
+    }),
+  });
+
+  if (response.status === 429) {
+    let detail =
+      "Please wait 10 minutes before confirming this lane again.";
+    try {
+      const body = (await response.json()) as { detail?: string };
+      if (body.detail) detail = body.detail;
+    } catch {
+      // Keep default friendly message
+    }
+    throw new RateLimitError(detail);
+  }
+
+  if (!response.ok) {
+    let detail = `Could not record confirmation (HTTP ${response.status}).`;
+    try {
+      const body = (await response.json()) as { detail?: string };
+      if (body.detail) detail = body.detail;
+    } catch {
+      // Keep default message
+    }
+    throw new Error(detail);
+  }
+
+  return (await response.json()) as CreateConfirmationResponse;
+}
+
+export async function submitOutcome(input: {
+  spotId: number;
+  outcome: OutcomeKind;
+  deviceId: string;
+}): Promise<CreateOutcomeResponse> {
+  const response = await fetch(`${API_BASE_URL}/api/outcomes`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      spot_id: input.spotId,
+      outcome: input.outcome,
+      device_id: input.deviceId,
+    }),
+  });
+
+  if (!response.ok) {
+    throw new Error(`Could not save outcome (HTTP ${response.status})`);
+  }
+
+  return (await response.json()) as CreateOutcomeResponse;
 }

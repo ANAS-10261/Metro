@@ -9,6 +9,31 @@ export type SelectedVehicle = "2W" | "4W";
 
 export type SpotStatus = "reported_open" | "reported_full" | "unconfirmed";
 
+export type RuleKind = "no_parking" | "vehicle_limit" | "note";
+
+export type RuleStateKind =
+  | "restricted_now"
+  | "restriction_soon"
+  | "no_restriction_listed";
+
+export type ConfidenceLevel = "confirmed_today" | "checked" | "needs_recheck";
+
+export interface SpotTimeRule {
+  id: number;
+  days: string;
+  start_time: string;
+  end_time: string;
+  kind: RuleKind;
+  text: string;
+}
+
+export interface RuleWindow {
+  start: string;
+  end: string;
+  kind: string;
+  text: string;
+}
+
 export interface ParkingSpot {
   id: number;
   name: string;
@@ -29,6 +54,18 @@ export interface ParkingSpot {
   needs_manual_check?: boolean;
   walking_distance_m: number;
   walking_time_min: number;
+  rule_state: string;
+  rule_state_kind: RuleStateKind;
+  rule_minutes_until: number | null;
+  rule_state_text: string | null;
+  rule_active_until: string | null;
+  rule_windows: RuleWindow[];
+  time_rules?: SpotTimeRule[];
+  confidence_level: ConfidenceLevel;
+  confidence_label: string;
+  confidence_score: number;
+  drivers_today: number;
+  days_since_check: number;
 }
 
 export interface OriginPoint {
@@ -119,6 +156,82 @@ export interface ReviewReportResponse {
     status_changed: boolean;
     flagged_for_manual_check: boolean;
     new_spot_status: SpotStatus;
+  };
+}
+
+export interface MyReportItem {
+  id: number;
+  spot_id: number;
+  spot_name: string;
+  type: ReportType;
+  type_label: string;
+  created_at: string;
+  review_status: ReviewStatus;
+  review_status_label: "In review" | "Reviewed" | "Not accepted";
+}
+
+export interface MyReportsResponse {
+  demo_data: boolean;
+  count: number;
+  reports: MyReportItem[];
+}
+
+export interface CreateSuggestionResponse {
+  demo_data: boolean;
+  message: string;
+  suggestion: {
+    id: number;
+    landmark: string;
+    vehicle_type: AllowedVehicles;
+    rules: string;
+    photo_name: string | null;
+    created_at: string;
+    review_status: ReviewStatus;
+  };
+}
+
+export interface DemoLandmark {
+  id: string;
+  name: string;
+  name_mr: string;
+  lat: number;
+  lng: number;
+}
+
+export interface LandmarksResponse {
+  demo_data: boolean;
+  note: string;
+  landmarks: DemoLandmark[];
+}
+
+export type ConfirmationKind = "still_accurate" | "changed";
+
+export interface CreateConfirmationResponse {
+  demo_data: boolean;
+  message: string;
+  confirmation: {
+    id: number;
+    spot_id: number;
+    kind: ConfirmationKind;
+    created_at: string;
+  };
+  confidence_level: ConfidenceLevel;
+  confidence_label: string;
+  confidence_score: number;
+  drivers_today: number;
+  days_since_check: number;
+}
+
+export type OutcomeKind = "parked" | "lane_full" | "not_found";
+
+export interface CreateOutcomeResponse {
+  demo_data: boolean;
+  message: string;
+  outcome: {
+    id: number;
+    spot_id: number;
+    outcome: OutcomeKind;
+    created_at: string;
   };
 }
 

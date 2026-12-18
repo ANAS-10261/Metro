@@ -25,10 +25,12 @@ import { formatAbsoluteTime, formatRelativeTime } from "../lib/format";
 import type { AdminReport, AdminStatsResponse } from "../types/spot";
 import { DemoDataBadge } from "../components/DemoDataBanner";
 import { StatusBadge } from "../components/StatusBadge";
+import { useFeedback } from "../context/FeedbackContext";
 
 type LoadState = "loading" | "ready" | "error";
 
 export function AdminPage() {
+  const { showToast } = useFeedback();
   const [loadState, setLoadState] = useState<LoadState>("loading");
   const [reports, setReports] = useState<AdminReport[]>([]);
   const [stats, setStats] = useState<AdminStatsResponse | null>(null);
@@ -75,6 +77,11 @@ export function AdminPage() {
     try {
       const result = await reviewAdminReport(reportId, action);
       setActionFeedback(result.message);
+      showToast({
+        variant: "success",
+        title: action === "approve" ? "Report approved" : "Report rejected",
+        message: result.message,
+      });
       const [reportsRes, statsRes] = await Promise.all([
         fetchAdminReports(),
         fetchAdminStats(),
@@ -99,7 +106,7 @@ export function AdminPage() {
     <main className="mx-auto max-w-5xl px-4 py-4">
       <nav aria-label="Breadcrumb" className="mb-4 flex flex-wrap items-center justify-between gap-2">
         <Link
-          to="/"
+          to="/explore"
           className="tap-target inline-flex items-center gap-2 rounded-xl border px-4 text-base font-bold no-underline"
           style={{
             backgroundColor: "var(--color-bg-surface)",

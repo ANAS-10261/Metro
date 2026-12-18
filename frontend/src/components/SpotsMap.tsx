@@ -90,7 +90,16 @@ export function SpotsMap({
 
     container.addEventListener("click", handlePopupClick);
 
+    const resizeObserver =
+      typeof ResizeObserver !== "undefined"
+        ? new ResizeObserver(() => {
+            map.invalidateSize();
+          })
+        : null;
+    resizeObserver?.observe(container);
+
     return () => {
+      resizeObserver?.disconnect();
       container.removeEventListener("click", handlePopupClick);
       map.remove();
       mapRef.current = null;

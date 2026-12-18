@@ -32,7 +32,7 @@ interface DemoDataBannerProps {
  * and does not represent live parking availability.
  */
 export function DemoDataBanner({
-  message = "All parking spots shown in this Dharampeth pilot are demo data. Statuses are reports, not live availability or guaranteed spaces.",
+  message = "All parking spots shown in this Dharampeth pilot are demo data. Statuses are time-stamped reports, not real-time availability or guaranteed spaces.",
 }: DemoDataBannerProps) {
   return (
     <aside

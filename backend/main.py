@@ -16,6 +16,11 @@ from database import (
     get_connection,
     walking_distance_metres,
 )
+from driver_logic import (
+    compute_confidence,
+    compute_rule_state,
+    parse_utc_iso,
+)
 from seed import seed_database
 
 STATUS_LABELS = {
@@ -39,6 +44,17 @@ PERMISSION_SCORES = {
     "private_permission_unconfirmed": 0.4,
 }
 REPORTED_FULL_MULTIPLIER = 0.45
+RESTRICTED_NOW_MULTIPLIER = 0.4
+SIGNAL_LOOKBACK_DAYS = 14
+
+# Demo destination list (approximate demo positions, not surveyed points)
+DEMO_LANDMARKS = [
+    {"id": "main-road-stop", "name": "Dharampeth main road stop", "name_mr": "धरमपेठ मुख्य रस्ता", "lat": 21.1422, "lng": 79.0626},
+    {"id": "market-square", "name": "Market square (demo)", "name_mr": "बाजार चौक", "lat": 21.1405, "lng": 79.0640},
+    {"id": "park-gate", "name": "Small park gate (demo)", "name_mr": "उद्यान प्रवेशद्वार", "lat": 21.1444, "lng": 79.0630},
+    {"id": "community-hall", "name": "Community hall (demo)", "name_mr": "समाज भवन", "lat": 21.1438, "lng": 79.0652},
+    {"id": "clinic-row", "name": "Clinic row (demo)", "name_mr": "दवाखाना रांग", "lat": 21.1410, "lng": 79.0605},
+]
 
 
 class CreateReportRequest(BaseModel):
@@ -51,6 +67,103 @@ class CreateReportRequest(BaseModel):
 
 class ReviewReportRequest(BaseModel):
     action: Literal["approve", "reject"]
+
+
+class CreateSuggestionRequest(BaseModel):
+    landmark: str = Field(..., min_length=3, max_length=200)
+    vehicle_type: Literal["2W", "4W", "2W/4W"]
+    rules: str = Field(default="", max_length=500)
+    photo_name: str | None = Field(default=None, max_length=160)
+    device_id: str = Field(..., min_length=4, max_length=128)
+
+
+MY_REPORT_STATUS_LABELS = {
+    "pending": "In review",
+    "approved": "Reviewed",
+    "rejected": "Not accepted",
+}
+
+
+class CreateConfirmationRequest(BaseModel):
+    spot_id: int = Field(..., ge=1)
+    kind: Literal["still_accurate", "changed"]
+    device_id: str = Field(..., min_length=4, max_length=128)
+
+
+class CreateOutcomeRequest(BaseModel):
+    spot_id: int = Field(..., ge=1)
+    outcome: Literal["parked", "lane_full", "not_found"]
+    device_id: str = Field(..., min_length=4, max_length=128)
+
+
+def _now_iso() -> str:
+    return (
+        datetime.now(timezone.utc)
+        .replace(microsecond=0)
+        .isoformat()
+        .replace("+00:00", "Z")
+    )
+
+
+def _load_driver_signals(conn: Any, now_utc: datetime) -> dict[str, dict[int, list]]:
+    """Load time rules, recent confirmations and recent non-rejected reports by spot."""
+    since = (now_utc - timedelta(days=SIGNAL_LOOKBACK_DAYS)).isoformat().replace("+00:00", "Z")
+    rules: dict[int, list] = {}
+    for r in conn.execute("SELECT * FROM spot_rule ORDER BY start_time").fetchall():
+        rules.setdefault(int(r["spot_id"]), []).append(
+            {
+                "id": int(r["id"]),
+                "days": str(r["days"]),
+                "start_time": str(r["start_time"]),
+                "end_time": str(r["end_time"]),
+                "kind": str(r["kind"]),
+                "text": str(r["text"]),
+            }
+        )
+    confirmations: dict[int, list] = {}
+    for c in conn.execute(
+        "SELECT spot_id, kind, device_id, created_at FROM confirmation WHERE created_at >= ?",
+        (since,),
+    ).fetchall():
+        confirmations.setdefault(int(c["spot_id"]), []).append(
+            {
+                "kind": str(c["kind"]),
+                "device_id": str(c["device_id"]),
+                "created_at": parse_utc_iso(str(c["created_at"])),
+            }
+        )
+    reports: dict[int, list] = {}
+    for rp in conn.execute(
+        "SELECT spot_id, type, created_at FROM report "
+        "WHERE review_status != 'rejected' AND created_at >= ?",
+        (since,),
+    ).fetchall():
+        reports.setdefault(int(rp["spot_id"]), []).append(
+            {"type": str(rp["type"]), "created_at": parse_utc_iso(str(rp["created_at"]))}
+        )
+    return {"rules": rules, "confirmations": confirmations, "reports": reports}
+
+
+def _enrich_spot(
+    item: dict[str, Any],
+    signals: dict[str, dict[int, list]],
+    now_utc: datetime,
+    include_rules: bool = False,
+) -> dict[str, Any]:
+    spot_id = int(item["id"])
+    spot_rules = signals["rules"].get(spot_id, [])
+    item.update(compute_rule_state(spot_rules, now_utc))
+    item.update(
+        compute_confidence(
+            last_checked_at=parse_utc_iso(str(item["last_checked_at"])),
+            confirmations=signals["confirmations"].get(spot_id, []),
+            reports=signals["reports"].get(spot_id, []),
+            now_utc=now_utc,
+        )
+    )
+    if include_rules:
+        item["time_rules"] = spot_rules
+    return item
 
 
 @asynccontextmanager
@@ -129,8 +242,10 @@ def list_spots(
         description="Only include spots with permission_status=public_no_permit.",
     ),
 ) -> dict[str, Any]:
+    now_utc = datetime.now(timezone.utc)
     with get_connection() as conn:
         rows = conn.execute("SELECT * FROM parking_spot").fetchall()
+        signals = _load_driver_signals(conn, now_utc)
 
     search_term = q.strip().lower() if q else ""
     vehicle_filter = vehicle.strip().upper() if vehicle else ""
@@ -196,6 +311,7 @@ def list_spots(
                 "walking_time_min": max(1, int(round(distance_m / 75.0))),
             }
         )
+        _enrich_spot(results[-1], signals, now_utc)
 
     results.sort(key=lambda item: item["walking_distance_m"])
 
@@ -223,10 +339,12 @@ def get_spot(
         description="Origin longitude for walking distance calculation.",
     ),
 ) -> dict[str, Any]:
+    now_utc = datetime.now(timezone.utc)
     with get_connection() as conn:
         row = conn.execute(
             "SELECT * FROM parking_spot WHERE id = ?", (spot_id,)
         ).fetchone()
+        signals = _load_driver_signals(conn, now_utc)
 
     if row is None:
         raise HTTPException(status_code=404, detail="Parking spot not found")
@@ -239,6 +357,29 @@ def get_spot(
     )
     status_key = str(row["status"])
 
+    spot_item: dict[str, Any] = {
+        "id": int(row["id"]),
+        "name": str(row["name"]),
+        "lat": float(row["lat"]),
+        "lng": float(row["lng"]),
+        "locality": str(row["locality"]),
+        "permission_status": str(row["permission_status"]),
+        "allowed_vehicles": str(row["allowed_vehicles"]),
+        "capacity_estimate": int(row["capacity_estimate"]),
+        "rules": str(row["rules"]),
+        "price_text": display_price,
+        "price_verified": price_verified,
+        "status": status_key,
+        "status_label": STATUS_LABELS.get(status_key, "Status unconfirmed"),
+        "source": str(row["source"]),
+        "last_checked_at": str(row["last_checked_at"]),
+        "is_demo": bool(row["is_demo"]),
+        "needs_manual_check": bool(row["needs_manual_check"]),
+        "walking_distance_m": distance_m,
+        "walking_time_min": max(1, int(round(distance_m / 75.0))),
+    }
+    _enrich_spot(spot_item, signals, now_utc, include_rules=True)
+
     return {
         "origin": {
             "name": DEFAULT_STOP_NAME,
@@ -246,27 +387,7 @@ def get_spot(
             "lng": lng,
         },
         "demo_data": True,
-        "spot": {
-            "id": int(row["id"]),
-            "name": str(row["name"]),
-            "lat": float(row["lat"]),
-            "lng": float(row["lng"]),
-            "locality": str(row["locality"]),
-            "permission_status": str(row["permission_status"]),
-            "allowed_vehicles": str(row["allowed_vehicles"]),
-            "capacity_estimate": int(row["capacity_estimate"]),
-            "rules": str(row["rules"]),
-            "price_text": display_price,
-            "price_verified": price_verified,
-            "status": status_key,
-            "status_label": STATUS_LABELS.get(status_key, "Status unconfirmed"),
-            "source": str(row["source"]),
-            "last_checked_at": str(row["last_checked_at"]),
-            "is_demo": bool(row["is_demo"]),
-            "needs_manual_check": bool(row["needs_manual_check"]),
-            "walking_distance_m": distance_m,
-            "walking_time_min": max(1, int(round(distance_m / 75.0))),
-        },
+        "spot": spot_item,
     }
 
 
@@ -338,6 +459,7 @@ def get_recommendations(
 
     with get_connection() as conn:
         rows = conn.execute("SELECT * FROM parking_spot").fetchall()
+        signals = _load_driver_signals(conn, now_utc)
 
     scored_spots: list[dict[str, Any]] = []
     for row in rows:
@@ -387,6 +509,25 @@ def get_recommendations(
         raw_price = str(row["price_text"])
         display_price = raw_price if price_verified else "Not confirmed"
 
+        rule_info = compute_rule_state(
+            signals["rules"].get(int(row["id"]), []), now_utc
+        )
+        # restricted_now spots rank lower but are not hidden
+        if rule_info["rule_state_kind"] == "restricted_now":
+            final_score *= RESTRICTED_NOW_MULTIPLIER
+
+        why_line = _build_why_recommended(
+            permission_status=permission_status,
+            distance_m=distance_m,
+            last_checked_iso=str(row["last_checked_at"]),
+            status_key=status_key,
+            now_utc=now_utc,
+        )
+        if rule_info["rule_state_kind"] == "restricted_now":
+            why_line += " · time restriction listed right now"
+        elif rule_info["rule_state_kind"] == "restriction_soon":
+            why_line += f" · restriction starts in {rule_info['rule_minutes_until']} min"
+
         scored_spots.append(
             {
                 "id": int(row["id"]),
@@ -409,15 +550,10 @@ def get_recommendations(
                 "walking_distance_m": distance_m,
                 "walking_time_min": max(1, int(round(distance_m / 75.0))),
                 "score": round(final_score, 4),
-                "why_recommended": _build_why_recommended(
-                    permission_status=permission_status,
-                    distance_m=distance_m,
-                    last_checked_iso=str(row["last_checked_at"]),
-                    status_key=status_key,
-                    now_utc=now_utc,
-                ),
+                "why_recommended": why_line,
             }
         )
+        _enrich_spot(scored_spots[-1], signals, now_utc)
 
     scored_spots.sort(
         key=lambda item: (-float(item["score"]), int(item["walking_distance_m"]))
@@ -480,8 +616,8 @@ def create_report(payload: CreateReportRequest) -> dict[str, Any]:
                 raise HTTPException(
                     status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                     detail=(
-                        f"You already reported an update for this lane recently. "
-                        f"Please wait about {wait_min} {minute_word} before sending another report for the same spot."
+                        f"Please wait 10 minutes before reporting this lane again "
+                        f"(about {wait_min} {minute_word} remaining)."
                     ),
                 )
 
@@ -742,4 +878,224 @@ def get_admin_stats() -> dict[str, Any]:
         "pending_reports": pending_reports,
         "stale_spots_over_3_days": stale_spots_over_3_days,
         "manual_check_flagged_spots": manual_check_flagged,
+    }
+
+
+@app.get("/api/reports/mine")
+def get_my_reports(
+    device_id: str = Query(
+        ...,
+        min_length=4,
+        max_length=128,
+        description="Anonymous browser device ID.",
+    ),
+) -> dict[str, Any]:
+    clean_device = device_id.strip()
+    with get_connection() as conn:
+        rows = conn.execute(
+            """
+            SELECT
+                r.id,
+                r.spot_id,
+                r.type,
+                r.created_at,
+                r.review_status,
+                s.name AS spot_name
+            FROM report r
+            JOIN parking_spot s ON s.id = r.spot_id
+            WHERE r.device_id = ?
+            ORDER BY r.created_at DESC, r.id DESC
+            """,
+            (clean_device,),
+        ).fetchall()
+
+    items = [
+        {
+            "id": int(row["id"]),
+            "spot_id": int(row["spot_id"]),
+            "spot_name": str(row["spot_name"]),
+            "type": str(row["type"]),
+            "type_label": REPORT_TYPE_LABELS.get(str(row["type"]), str(row["type"])),
+            "created_at": str(row["created_at"]),
+            "review_status": str(row["review_status"]),
+            "review_status_label": MY_REPORT_STATUS_LABELS.get(
+                str(row["review_status"]), "In review"
+            ),
+        }
+        for row in rows
+    ]
+
+    return {
+        "demo_data": True,
+        "count": len(items),
+        "reports": items,
+    }
+
+
+@app.post("/api/suggestions", status_code=status.HTTP_201_CREATED)
+def create_lane_suggestion(payload: CreateSuggestionRequest) -> dict[str, Any]:
+    landmark = payload.landmark.strip()
+    rules = payload.rules.strip()
+    device_id = payload.device_id.strip()
+    photo_name = payload.photo_name.strip() if payload.photo_name else None
+
+    if len(landmark) < 3:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Please enter a short lane landmark (at least 3 characters).",
+        )
+
+    now_iso = (
+        datetime.now(timezone.utc)
+        .replace(microsecond=0)
+        .isoformat()
+        .replace("+00:00", "Z")
+    )
+
+    with get_connection() as conn:
+        cursor = conn.execute(
+            """
+            INSERT INTO lane_suggestion (
+                landmark, vehicle_type, rules, photo_name, device_id, created_at, review_status
+            ) VALUES (?, ?, ?, ?, ?, ?, 'pending')
+            """,
+            (
+                landmark,
+                payload.vehicle_type,
+                rules,
+                photo_name,
+                device_id,
+                now_iso,
+            ),
+        )
+        conn.commit()
+        suggestion_id = int(cursor.lastrowid)
+
+    # Suggestions never publish a spot automatically
+    return {
+        "demo_data": True,
+        "message": "Your lane suggestion is queued for review. Goes to review, never published automatically.",
+        "suggestion": {
+            "id": suggestion_id,
+            "landmark": landmark,
+            "vehicle_type": payload.vehicle_type,
+            "rules": rules,
+            "photo_name": photo_name,
+            "created_at": now_iso,
+            "review_status": "pending",
+        },
+    }
+
+
+# ---------------------------------------------------------------------------
+# Driver features: landmarks, confirmations, outcomes
+# ---------------------------------------------------------------------------
+@app.get("/api/landmarks")
+def list_landmarks() -> dict[str, Any]:
+    return {
+        "demo_data": True,
+        "note": "Demo destination list with approximate positions.",
+        "landmarks": DEMO_LANDMARKS,
+    }
+
+
+def _rate_limited(conn: Any, table: str, spot_id: int, device_id: str, now_utc: datetime) -> int | None:
+    """Return remaining minutes if this device acted on this spot within 10 minutes."""
+    row = conn.execute(
+        f"SELECT created_at FROM {table} WHERE spot_id = ? AND device_id = ? "
+        "ORDER BY created_at DESC LIMIT 1",
+        (spot_id, device_id),
+    ).fetchone()
+    if row is None:
+        return None
+    elapsed = now_utc - parse_utc_iso(str(row["created_at"]))
+    if elapsed < RATE_LIMIT_WINDOW:
+        remaining = int((RATE_LIMIT_WINDOW - elapsed).total_seconds())
+        return max(1, (remaining + 59) // 60)
+    return None
+
+
+@app.post("/api/confirmations", status_code=status.HTTP_201_CREATED)
+def create_confirmation(payload: CreateConfirmationRequest) -> dict[str, Any]:
+    device_id = payload.device_id.strip()
+    now_utc = datetime.now(timezone.utc)
+
+    with get_connection() as conn:
+        spot_row = conn.execute(
+            "SELECT id, name FROM parking_spot WHERE id = ?", (payload.spot_id,)
+        ).fetchone()
+        if spot_row is None:
+            raise HTTPException(status_code=404, detail="Parking spot not found.")
+
+        wait_min = _rate_limited(conn, "confirmation", payload.spot_id, device_id, now_utc)
+        if wait_min is not None:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=(
+                    "Please wait 10 minutes before confirming this lane again "
+                    f"(about {wait_min} min remaining)."
+                ),
+            )
+
+        created_at = _now_iso()
+        cursor = conn.execute(
+            "INSERT INTO confirmation (spot_id, device_id, kind, created_at) VALUES (?, ?, ?, ?)",
+            (payload.spot_id, device_id, payload.kind, created_at),
+        )
+        conn.commit()
+        signals = _load_driver_signals(conn, now_utc)
+        spot_last_checked = conn.execute(
+            "SELECT last_checked_at FROM parking_spot WHERE id = ?", (payload.spot_id,)
+        ).fetchone()["last_checked_at"]
+
+    confidence = compute_confidence(
+        last_checked_at=parse_utc_iso(str(spot_last_checked)),
+        confirmations=signals["confirmations"].get(payload.spot_id, []),
+        reports=signals["reports"].get(payload.spot_id, []),
+        now_utc=now_utc,
+    )
+
+    # Confirmations never change the spot's status; they only feed the confidence label.
+    return {
+        "demo_data": True,
+        "message": (
+            "Thanks — your confirmation was recorded."
+            if payload.kind == "still_accurate"
+            else "Thanks — please tell us what changed in the report form."
+        ),
+        "confirmation": {
+            "id": int(cursor.lastrowid),
+            "spot_id": payload.spot_id,
+            "kind": payload.kind,
+            "created_at": created_at,
+        },
+        **confidence,
+    }
+
+
+@app.post("/api/outcomes", status_code=status.HTTP_201_CREATED)
+def create_outcome(payload: CreateOutcomeRequest) -> dict[str, Any]:
+    device_id = payload.device_id.strip()
+    with get_connection() as conn:
+        spot_row = conn.execute(
+            "SELECT id FROM parking_spot WHERE id = ?", (payload.spot_id,)
+        ).fetchone()
+        if spot_row is None:
+            raise HTTPException(status_code=404, detail="Parking spot not found.")
+        created_at = _now_iso()
+        cursor = conn.execute(
+            "INSERT INTO outcome (spot_id, outcome, device_id, created_at) VALUES (?, ?, ?, ?)",
+            (payload.spot_id, payload.outcome, device_id, created_at),
+        )
+        conn.commit()
+
+    return {
+        "demo_data": True,
+        "message": "Thanks — this helps us measure whether recommendations work.",
+        "outcome": {
+            "id": int(cursor.lastrowid),
+            "spot_id": payload.spot_id,
+            "outcome": payload.outcome,
+            "created_at": created_at,
+        },
     }

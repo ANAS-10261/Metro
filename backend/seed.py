@@ -211,6 +211,36 @@ def build_seed_reports(spot_ids: list[int]) -> list[dict[str, object]]:
     ]
 
 
+def build_seed_rules(spot_ids: list[int]) -> list[dict[str, object]]:
+    """
+    Demo time-aware rules (local Nagpur time). These are DEMO rules, not
+    confirmed signage. One rule is placed ~45 minutes after seeding so the
+    "restriction starts soon" state is visible during a demo.
+    """
+    if len(spot_ids) < 10:
+        return []
+    now_ist = datetime.now(timezone.utc) + timedelta(hours=5, minutes=30)
+    soon_start = (now_ist + timedelta(minutes=45)).strftime("%H:%M")
+    soon_end = (now_ist + timedelta(minutes=165)).strftime("%H:%M")
+    sid = spot_ids
+    return [
+        {"spot_id": sid[0], "days": "daily", "start_time": "00:00", "end_time": "23:59",
+         "kind": "note", "text": "Demo note: keep residential driveways clear"},
+        {"spot_id": sid[1], "days": "mon,tue,wed,thu,fri,sat", "start_time": "08:00", "end_time": "10:00",
+         "kind": "no_parking", "text": "Demo rule: no parking 8–10 AM (school drop-off)"},
+        {"spot_id": sid[3], "days": "mon,tue,wed,thu,fri,sat", "start_time": "17:00", "end_time": "21:00",
+         "kind": "no_parking", "text": "Demo rule: no parking 5–9 PM (evening market)"},
+        {"spot_id": sid[4], "days": "daily", "start_time": soon_start, "end_time": soon_end,
+         "kind": "no_parking", "text": "Demo rule: park gate event window"},
+        {"spot_id": sid[5], "days": "daily", "start_time": "00:00", "end_time": "23:59",
+         "kind": "vehicle_limit", "text": "Demo rule: two-wheelers only, short stays"},
+        {"spot_id": sid[7], "days": "daily", "start_time": "20:00", "end_time": "07:00",
+         "kind": "no_parking", "text": "Demo rule: no overnight parking (8 PM–7 AM)"},
+        {"spot_id": sid[9], "days": "sun", "start_time": "06:00", "end_time": "12:00",
+         "kind": "no_parking", "text": "Demo rule: Sunday morning street cleaning"},
+    ]
+
+
 def seed_database(force: bool = False) -> tuple[int, int]:
     """
     Seed the SQLite database with 10 fictional Dharampeth demo spots
@@ -225,9 +255,13 @@ def seed_database(force: bool = False) -> tuple[int, int]:
     with get_connection() as conn:
         if force:
             conn.execute("DELETE FROM report")
+            conn.execute("DELETE FROM spot_rule")
+            conn.execute("DELETE FROM confirmation")
+            conn.execute("DELETE FROM outcome")
             conn.execute("DELETE FROM parking_spot")
             conn.execute(
-                "DELETE FROM sqlite_sequence WHERE name IN ('report', 'parking_spot')"
+                "DELETE FROM sqlite_sequence WHERE name IN "
+                "('report', 'parking_spot', 'spot_rule', 'confirmation', 'outcome')"
             )
 
         existing_spots = conn.execute(
@@ -274,6 +308,24 @@ def seed_database(force: bool = False) -> tuple[int, int]:
                     reports,
                 )
                 reports_inserted = len(reports)
+
+        existing_rules = conn.execute("SELECT COUNT(*) FROM spot_rule").fetchone()[0]
+        if existing_rules == 0:
+            all_ids = [
+                int(row["id"])
+                for row in conn.execute(
+                    "SELECT id FROM parking_spot ORDER BY id ASC"
+                ).fetchall()
+            ]
+            rules = build_seed_rules(all_ids)
+            if rules:
+                conn.executemany(
+                    """
+                    INSERT INTO spot_rule (spot_id, days, start_time, end_time, kind, text)
+                    VALUES (:spot_id, :days, :start_time, :end_time, :kind, :text)
+                    """,
+                    rules,
+                )
 
         conn.commit()
     return spots_inserted, reports_inserted

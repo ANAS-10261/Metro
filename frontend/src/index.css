@@ -2,59 +2,102 @@
 @import "leaflet/dist/leaflet.css";
 
 :root {
-  /* Core palette (aligned with Figma mockup + WCAG AA dark navy text) */
-  --color-bg-page: #faf6f0;
+  /* Nagpur "Lane Spot" signature palette */
+  --color-bg-page: #fbf5e9;
   --color-bg-surface: #ffffff;
-  --color-bg-surface-muted: #f3ede4;
-  --color-header-bg: #1d4631;
+  --color-bg-surface-muted: #f2e8d5;
+  --color-header-bg: #1f4d36;
   --color-header-text: #ffffff;
-  --color-header-subtext: #d7e7dd;
+  --color-header-subtext: #d7e8dc;
 
-  /* Text colors */
-  --color-text-primary: #1a2634;
-  --color-text-secondary: #435060;
+  /* Text colors (dark navy for WCAG AA/AAA readability) */
+  --color-text-primary: #152230;
+  --color-text-secondary: #3f4d5c;
   --color-text-inverse: #ffffff;
 
-  /* Brand & action colors */
-  --color-accent: #e56b1f;
-  --color-accent-hover: #cf5c16;
+  /* Brand & action colors (Nagpur orange) */
+  --color-accent: #e8650a;
+  --color-accent-hover: #cf5606;
   --color-accent-text: #111a24;
 
   /* Borders & focus */
-  --color-border-subtle: #e2d8ca;
-  --color-border-card: #d9a06c;
-  --color-focus-ring: #0f4c81;
+  --color-border-subtle: #e0d3bc;
+  --color-border-card: #d99b66;
+  --color-focus-ring: #0b4a7a;
 
   /* Demo data pill & banner */
   --color-demo-bg: #f6c93b;
-  --color-demo-banner-bg: #fef6d8;
-  --color-demo-banner-border: #d4a318;
-  --color-demo-text: #1a2634;
+  --color-demo-banner-bg: #fef5d4;
+  --color-demo-banner-border: #cfa017;
+  --color-demo-text: #152230;
 
   /* Status colors (always paired with icon + text) */
-  --color-status-open-bg: #e7f6ec;
-  --color-status-open-text: #14532d;
-  --color-status-open-marker: #166534;
-  --color-status-recent-bg: #fef3c7;
-  --color-status-recent-text: #78350f;
-  --color-status-full-bg: #fee2e2;
-  --color-status-full-text: #7f1d1d;
+  --color-status-open-bg: #e4f5ea;
+  --color-status-open-text: #144d2b;
+  --color-status-open-marker: #1f4d36;
+  --color-status-recent-bg: #fef1c7;
+  --color-status-recent-text: #73340c;
+  --color-status-full-bg: #fde2e2;
+  --color-status-full-text: #7d1a1a;
   --color-status-full-marker: #b91c1c;
-  --color-status-unknown-bg: #e8edf2;
-  --color-status-unknown-text: #334155;
+  --color-status-unknown-bg: #e7ecf2;
+  --color-status-unknown-text: #2e3d4f;
   --color-status-unknown-marker: #475569;
 
-  /* 8px spacing grid tokens */
+  /* Warli illustration ink tokens */
+  --color-warli-stroke: #1f4d36;
+  --color-warli-accent: #e8650a;
+  --color-warli-ground: #efe3cc;
+  --color-warli-road: #2c3a47;
+
+  /* 8px spacing grid & typography scale */
   --space-1: 8px;
   --space-2: 16px;
   --space-3: 24px;
   --space-4: 32px;
   --space-6: 48px;
+  --font-scale: 1;
+}
+
+/* High-contrast accessible theme toggled via Settings */
+:root[data-contrast="high"] {
+  --color-bg-page: #ffffff;
+  --color-bg-surface: #ffffff;
+  --color-bg-surface-muted: #f0f0f0;
+  --color-header-bg: #0c2618;
+  --color-header-text: #ffffff;
+  --color-header-subtext: #ffffff;
+
+  --color-text-primary: #000000;
+  --color-text-secondary: #1a1a1a;
+  --color-text-inverse: #ffffff;
+
+  --color-accent: #ff7a14;
+  --color-accent-hover: #e8650a;
+  --color-accent-text: #000000;
+
+  --color-border-subtle: #1a1a1a;
+  --color-border-card: #000000;
+  --color-focus-ring: #0000cc;
+
+  --color-demo-bg: #ffd400;
+  --color-demo-banner-bg: #fff7b2;
+  --color-demo-banner-border: #000000;
+  --color-demo-text: #000000;
+
+  --color-status-open-bg: #d9f7e3;
+  --color-status-open-text: #073318;
+  --color-status-recent-bg: #ffe999;
+  --color-status-recent-text: #4a2000;
+  --color-status-full-bg: #ffd6d6;
+  --color-status-full-text: #5c0000;
+  --color-status-unknown-bg: #e0e5eb;
+  --color-status-unknown-text: #0f172a;
 }
 
 @layer base {
   html {
-    font-size: 16px;
+    font-size: calc(16px * var(--font-scale));
     background-color: var(--color-bg-page);
     color: var(--color-text-primary);
   }
@@ -63,14 +106,13 @@
     margin: 0;
     min-height: 100vh;
     font-family:
+      "Mukta",
       system-ui,
       -apple-system,
       "Segoe UI",
       Roboto,
-      "Helvetica Neue",
-      Arial,
       sans-serif;
-    font-size: 1.0625rem; /* 17px minimum body text */
+    font-size: 1.0625rem; /* 17px minimum body text at scale 1 */
     line-height: 1.5;
     background-color: var(--color-bg-page);
     color: var(--color-text-primary);
@@ -114,7 +156,7 @@
   height: 34px;
   border: 3px solid var(--color-bg-surface);
   color: var(--color-text-inverse);
-  box-shadow: 0 2px 6px rgba(26, 38, 52, 0.35);
+  box-shadow: 0 2px 6px rgba(21, 34, 48, 0.35);
 }
 
 .parkease-marker--open {
@@ -138,11 +180,12 @@
   transform: rotate(-45deg);
 }
 
+/* Zero Mile Stone marker for Dharampeth reference stop */
 .parkease-marker--origin {
-  width: 40px;
-  height: 40px;
+  width: 42px;
+  height: 42px;
   border-radius: 12px;
-  background-color: var(--color-text-primary);
+  background-color: var(--color-header-bg);
   color: var(--color-demo-bg);
   border: 3px solid var(--color-accent);
 }
@@ -160,18 +203,18 @@
 }
 
 .parkease-origin-tooltip {
-  background-color: var(--color-text-primary);
-  color: var(--color-text-inverse);
+  background-color: var(--color-header-bg);
+  color: var(--color-header-text);
   border: 1px solid var(--color-accent);
   border-radius: 8px;
   font-weight: 700;
   font-size: 13px;
   padding: 4px 8px;
-  box-shadow: 0 2px 6px rgba(26, 38, 52, 0.25);
+  box-shadow: 0 2px 6px rgba(21, 34, 48, 0.25);
 }
 
 .parkease-origin-tooltip::before {
-  border-bottom-color: var(--color-text-primary);
+  border-bottom-color: var(--color-header-bg);
 }
 
 .parkease-popup {

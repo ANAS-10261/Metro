@@ -1,0 +1,10 @@
+{
+  "name": "ParkEase Nagpur · Lane Spot",
+  "short_name": "Lane Spot",
+  "description": "मुख्य रस्ता नको, गल्लीत जागा शोधा. Discover side-lane parking in Dharampeth, Nagpur.",
+  "start_url": "/explore",
+  "display": "standalone",
+  "background_color": "#FBF5E9",
+  "theme_color": "#1F4D36",
+  "lang": "en-IN"
+}

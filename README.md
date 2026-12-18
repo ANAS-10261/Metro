@@ -69,6 +69,11 @@ npm --prefix frontend run dev
 | `GET /api/admin/reports` | Lists driver reports joined with spot info (pending first). Optional `review_status` filter. |
 | `PATCH /api/admin/reports/{id}` | Reviews a pending report (`{"action": "approve" \| "reject"}`). Approving `"full"` sets `reported_full` + refreshes `last_checked_at`; approving `"open"` sets `reported_open` + refreshes `last_checked_at`; approving other types marks reviewed and sets `needs_manual_check = 1`. |
 | `GET /api/admin/stats` | Returns `total_spots`, `total_estimated_capacity`, `pending_reports`, `stale_spots_over_3_days`, and `manual_check_flagged_spots`. |
+| `GET /api/landmarks` | Returns the demo Dharampeth destination landmarks used to rank side lanes by walking distance. |
+| `POST /api/confirmations` | Records an anonymous driver confirmation (`spot_id`, `kind`: `still_accurate` \| `changed`, `device_id`). Rate-limited to 1 per device per spot per 10 minutes (`HTTP 429`). Updates confidence without auto-changing spot status. |
+| `POST /api/outcomes` | Records an anonymous post-directions parking outcome (`spot_id`, `outcome`: `parked` \| `lane_full` \| `not_found`, `device_id`). |
+| `GET /api/reports/mine` | Lists reports submitted from a given anonymous `device_id` (`In review`, `Reviewed`, `Not accepted`). |
+| `POST /api/suggestions` | Submits an anonymous new side-lane suggestion (goes to review, never published automatically). |
 
 ## Recommendation Scoring Formula (`GET /api/recommendations`)
 
@@ -86,9 +91,37 @@ npm --prefix frontend run dev
    - `permission_score`: `public_no_permit = 1.0`, `private_permission_unconfirmed = 0.4`.
    - `vehicle_fit`: `1.0` for an exact bay (`2W` or `4W`), `0.85` for a shared `2W/4W` lane.
    - `freshness_score`: exponential decay with a 2-day (48-hour) half-life: `0.5 ^ (age_hours / 48)`.
-3. **Full-status ranking penalty**:
+3. **Full-status and time-restriction ranking penalties**:
    - Spots with `status = "reported_full"` are **not hidden**, but their score is multiplied by `0.45` so they rank below open/unconfirmed alternatives.
+   - Spots whose time-aware rule state is `restricted_now` (from `spot_rule`, evaluated in Nagpur IST) are multiplied by `0.40` so they rank lower without disappearing.
 4. **Output**: Sorted by score descending (tie-broken by shorter walking distance), returning the top 3 spots.
+
+## Confidence Formula (`driver_logic.py`)
+
+Each spot receives a decayed confidence label computed from its last field check, recent driver confirmations (`confirmation` table), and non-rejected recent reports (`report` table) over the last 14 days:
+
+```text
+w(age_hours) = 0.5 ^ (age_hours / 48)   # exponential decay, 2-day (48-hour) half-life
+
+positive = w(age of last_checked_at)
+         + sum( w(age) for each 'still_accurate' confirmation )
+         + 0.5 * sum( w(age) for each 'open' or 'full' report )
+
+negative = sum( w(age) for each 'changed' confirmation )
+         + sum( w(age) for each 'access_blocked' / 'rule_changed' / 'details_incorrect' report )
+
+confidence_score = positive - negative
+```
+
+- If at least 1 distinct anonymous `device_id` confirmed `still_accurate` today (Nagpur IST date) **and** `confidence_score >= 0.5`: **`Confirmed by N drivers today`**
+- Else if `confidence_score >= 0.5`: **`Checked today`** / **`Checked 1 day ago`** / **`Checked N days ago`** (using the latest of `last_checked_at` and `still_accurate` confirmations)
+- Else (`confidence_score < 0.5`): **`Needs re-check`**
+
+### Running Backend Tests
+
+```powershell
+.\backend\.venv\Scripts\python.exe -m pytest backend\tests -q
+```
 
 ## Replacing Demo Spots With Real Field-Checked Data
 

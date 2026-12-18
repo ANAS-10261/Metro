@@ -60,6 +60,51 @@ CREATE TABLE IF NOT EXISTS report (
     ),
     FOREIGN KEY (spot_id) REFERENCES parking_spot(id)
 );
+
+CREATE TABLE IF NOT EXISTS lane_suggestion (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    landmark TEXT NOT NULL,
+    vehicle_type TEXT NOT NULL CHECK (vehicle_type IN ('2W', '4W', '2W/4W')),
+    rules TEXT NOT NULL DEFAULT '',
+    photo_name TEXT,
+    device_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    review_status TEXT NOT NULL DEFAULT 'pending' CHECK (
+        review_status IN ('pending', 'approved', 'rejected')
+    )
+);
+
+-- Time-aware lane rules. Times are local Nagpur time (IST, HH:MM).
+-- days: 'daily' or a comma list such as 'mon,tue,wed,thu,fri,sat'.
+-- If end_time <= start_time the window runs past midnight.
+CREATE TABLE IF NOT EXISTS spot_rule (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    spot_id INTEGER NOT NULL,
+    days TEXT NOT NULL DEFAULT 'daily',
+    start_time TEXT NOT NULL,
+    end_time TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('no_parking', 'vehicle_limit', 'note')),
+    text TEXT NOT NULL,
+    FOREIGN KEY (spot_id) REFERENCES parking_spot(id)
+);
+
+CREATE TABLE IF NOT EXISTS confirmation (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    spot_id INTEGER NOT NULL,
+    device_id TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('still_accurate', 'changed')),
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (spot_id) REFERENCES parking_spot(id)
+);
+
+CREATE TABLE IF NOT EXISTS outcome (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    spot_id INTEGER NOT NULL,
+    outcome TEXT NOT NULL CHECK (outcome IN ('parked', 'lane_full', 'not_found')),
+    device_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (spot_id) REFERENCES parking_spot(id)
+);
 """
 
 
