@@ -33,6 +33,11 @@ function buildPopupHtml(spot: ParkingSpot): string {
         <strong>${escapeHtml(spot.name)}</strong>
         ${spot.is_demo ? '<span class="parkease-popup__demo">Demo data</span>' : ""}
       </div>
+      ${
+        spot.is_occupied
+          ? `<p class="parkease-popup__line" style="padding:4px 8px;border-radius:8px;background:var(--color-status-full-bg);color:var(--color-status-full-text);font-weight:800;">✕ ${escapeHtml(spot.occupancy_label || "Occupied")}</p>`
+          : ""
+      }
       <p class="parkease-popup__line">
         <strong>${spot.walking_time_min} min · ${spot.walking_distance_m} m walk</strong>
       </p>
@@ -191,7 +196,7 @@ export function SpotsMap({
           >
             ✕
           </span>
-          <span>Reported full (square)</span>
+          <span>Occupied / Reported full (square)</span>
         </li>
         <li className="inline-flex items-center gap-2 font-medium">
           <span

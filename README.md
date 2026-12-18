@@ -54,7 +54,11 @@ npm --prefix frontend run dev
 | `/spot/:id/report` | Anonymous driver update form (5 large radio options, no name/phone, localStorage anonymous `device_id` wrapped in `try/catch`, 10-minute rate limit, "Queued for review" confirmation) |
 | `/verify` | **How we verify**: explains team field checks, local contacts, human review of driver reports, and clearly states the app does not show live availability |
 | `/impact` | **How we would measure impact**: 5 pilot metrics + a before/after example clearly labelled **"Simulated illustration, not measured results"** |
-| `/admin` | **Demo admin** (no login): 4 pilot stat cards, pending reports queue with Approve / Reject actions, and recently reviewed history |
+| `/admin` | **Demo admin** (protected by `X-Admin-Token`, default `demo-nagpur-admin`): 4 pilot stat cards, pending reports queue, recently reviewed history, and **Audit log** |
+| `/admin/field-check` | **Field-check mode** (behind admin token): create or re-check a spot with on-site checklist, resized photo upload (<= 1 MB in `/uploads`), checker initials only; sets `source = "Field check by team"`, `last_checked_at = now`, `is_demo = false` |
+| `/admin/qr` | **Printable QR lane signs** (behind admin token): print-ready sheet of QR codes linking to every Dharampeth lane |
+| `/admin/demand` | **Unmet demand map** (behind admin token): Leaflet heat circles + top unmet searches table from anonymous 3-decimal rounded search logs |
+| `/partner/:token` | **Partner mode** (QR-linkable token per spot, e.g. `/partner/partner-lane-1`): local contact check-in (`Still accurate` sets source `"Local contact"`; `Something changed` sends a report to team review) |
 
 ## API List
 
@@ -74,6 +78,17 @@ npm --prefix frontend run dev
 | `POST /api/outcomes` | Records an anonymous post-directions parking outcome (`spot_id`, `outcome`: `parked` \| `lane_full` \| `not_found`, `device_id`). |
 | `GET /api/reports/mine` | Lists reports submitted from a given anonymous `device_id` (`In review`, `Reviewed`, `Not accepted`). |
 | `POST /api/suggestions` | Submits an anonymous new side-lane suggestion (goes to review, never published automatically). |
+| `POST /api/admin/field-check` | *(Admin token)* Multipart create/re-check with checklist, photo upload (<= 1 MB resized JPEG in `/uploads`), checker initials only; sets `is_demo = false` and logs audit entry. |
+| `GET /api/spots/{id}/qr.png` | Generates PNG QR code linking directly to `/spot/{id}`. |
+| `GET /api/export/spots.csv` | Privacy-safe open-data CSV export (excludes `device_id`, `checker_initials`, and all personal data). |
+| `GET /api/export/spots.geojson` | Privacy-safe GeoJSON FeatureCollection export (excludes `device_id`, `checker_initials`, and all personal data). |
+| `GET /api/admin/demand` | *(Admin token)* Returns heatmap points (3-decimal rounded coordinates) and top unmet searches (`result_count <= 2`). |
+| `GET /api/admin/audit-log` | *(Admin token)* Returns admin approval, rejection, and field-check edit history. |
+| `POST /api/search/parse` | Parses free-text English/Marathi/Hindi search queries into strict Pydantic filter JSON via backend-only LLM (`GEMINI_API_KEY` or `OPENAI_API_KEY` env var) with automatic keyword fallback. |
+| `GET/POST/DELETE /api/admin/notices` | *(Admin token)* Manage time-windowed notice banners shown on affected lanes. |
+| `GET/POST /api/partner/{token}` | Local-contact partner check-in (`still_accurate` updates source to `"Local contact"`; `changed` queues a pending report) + `/api/partner/{token}/qr.png`. |
+| `GET/PATCH /api/admin/suggestions` | *(Admin token)* Review lane suggestions; approving awards the anonymous device's private **Lane Scout** badge on `/my-reports`. |
+| `POST /api/metrics/direction-tap` & `GET /api/metrics/relief-today` | Anonymous daily counter of taps on "Open walking directions", shown only on `/impact` as *"Directions opened today (taps, not confirmed parkings)"*. |
 
 ## Recommendation Scoring Formula (`GET /api/recommendations`)
 

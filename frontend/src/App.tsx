@@ -19,14 +19,19 @@ import {
 } from "./components/InstallAndSplash";
 import { MyParkingBar } from "./components/MyParkingBar";
 import { OutcomeCheckBanner } from "./components/OutcomeCheckBanner";
+import { AdminTokenProvider } from "./context/AdminTokenContext";
 import { CompareProvider } from "./context/CompareContext";
 import { FeedbackProvider } from "./context/FeedbackContext";
 import { OutcomeCheckProvider } from "./context/OutcomeCheckContext";
 import { ParkTimerProvider } from "./context/ParkTimerContext";
 import { PreferencesProvider } from "./context/PreferencesContext";
 import { SavedLanesProvider } from "./context/SavedLanesContext";
+import { TripProvider } from "./context/TripContext";
+import { AdminDemandPage } from "./pages/AdminDemandPage";
 import { AdminPage } from "./pages/AdminPage";
+import { AdminQrPage } from "./pages/AdminQrPage";
 import { ComparePage } from "./pages/ComparePage";
+import { FieldCheckPage } from "./pages/FieldCheckPage";
 import { HomePage } from "./pages/HomePage";
 import { ImpactPage } from "./pages/ImpactPage";
 import { AboutPage, PrivacyPage } from "./pages/InfoPages";
@@ -35,6 +40,7 @@ import { LocationPermissionPage } from "./pages/LocationPermissionPage";
 import { MyReportsPage } from "./pages/MyReportsPage";
 import { NotFoundPage } from "./pages/NotFoundPage";
 import { OfflinePage } from "./pages/OfflinePage";
+import { PartnerPage } from "./pages/PartnerPage";
 import { ReportPage } from "./pages/ReportPage";
 import { SavedLanesPage } from "./pages/SavedLanesPage";
 import { SettingsPage } from "./pages/SettingsPage";
@@ -109,6 +115,10 @@ function AppShell() {
           />
           <Route path="/impact" element={<ImpactPage />} />
           <Route path="/admin" element={<AdminPage />} />
+          <Route path="/admin/field-check" element={<FieldCheckPage />} />
+          <Route path="/admin/qr" element={<AdminQrPage />} />
+          <Route path="/admin/demand" element={<AdminDemandPage />} />
+          <Route path="/partner/:token" element={<PartnerPage />} />
           <Route path="/privacy" element={<PrivacyPage />} />
           <Route path="/about" element={<AboutPage />} />
           <Route path="/offline" element={<OfflinePage />} />
@@ -119,7 +129,7 @@ function AppShell() {
       <CompareBar />
 
       <footer
-        className="mt-8 border-t"
+        className="print:hidden mt-8 border-t"
         style={{
           backgroundColor: "var(--color-bg-surface)",
           borderColor: "var(--color-border-subtle)",
@@ -194,17 +204,21 @@ export function App() {
   return (
     <PreferencesProvider>
       <SavedLanesProvider>
-        <ParkTimerProvider>
-          <OutcomeCheckProvider>
-            <CompareProvider>
-              <FeedbackProvider>
-                <BrowserRouter>
-                  <AppShell />
-                </BrowserRouter>
-              </FeedbackProvider>
-            </CompareProvider>
-          </OutcomeCheckProvider>
-        </ParkTimerProvider>
+        <TripProvider>
+          <ParkTimerProvider>
+            <OutcomeCheckProvider>
+              <CompareProvider>
+                <AdminTokenProvider>
+                  <FeedbackProvider>
+                    <BrowserRouter>
+                      <AppShell />
+                    </BrowserRouter>
+                  </FeedbackProvider>
+                </AdminTokenProvider>
+              </CompareProvider>
+            </OutcomeCheckProvider>
+          </ParkTimerProvider>
+        </TripProvider>
       </SavedLanesProvider>
     </PreferencesProvider>
   );

@@ -20,6 +20,7 @@ import type {
   CreateReportResponse,
   ParkingSpot,
   ReportType,
+  SpotTagKey,
 } from "../types/spot";
 import { DemoDataBadge } from "../components/DemoDataBanner";
 import { useFeedback } from "../context/FeedbackContext";
@@ -35,6 +36,15 @@ const REPORT_OPTIONS: ReportOption[] = [
   { value: "rule_changed", label: "A rule changed" },
   { value: "details_incorrect", label: "Details are incorrect" },
   { value: "open", label: "It's open now" },
+  { value: "add_tag", label: "Add a tag" },
+];
+
+const TAG_OPTIONS: { value: SpotTagKey; label: string }[] = [
+  { value: "guard_present", label: "Guard present" },
+  { value: "well_lit", label: "Well lit" },
+  { value: "narrow_lane", label: "Narrow lane" },
+  { value: "shaded", label: "Shaded" },
+  { value: "near_clinic_or_atm", label: "Near clinic or ATM" },
 ];
 
 type PageLoadState = "loading" | "ready" | "not_found" | "error";
@@ -47,6 +57,7 @@ export function ReportPage() {
   const [loadError, setLoadError] = useState<string>("");
 
   const [selectedType, setSelectedType] = useState<ReportType>("full");
+  const [selectedTag, setSelectedTag] = useState<SpotTagKey>("well_lit");
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [submitError, setSubmitError] = useState<string>("");
   const [isRateLimited, setIsRateLimited] = useState<boolean>(false);
@@ -102,6 +113,7 @@ export function ReportPage() {
         spotId: spot.id,
         type: selectedType,
         deviceId,
+        proposedTag: selectedType === "add_tag" ? selectedTag : undefined,
       });
       setSubmitted(response);
       showToast({
@@ -430,6 +442,42 @@ export function ReportPage() {
                   );
                 })}
               </div>
+
+              {selectedType === "add_tag" && (
+                <div
+                  className="mt-4 rounded-xl border p-4"
+                  style={{
+                    backgroundColor: "var(--color-bg-page)",
+                    borderColor: "var(--color-border-card)",
+                  }}
+                >
+                  <label
+                    htmlFor="report-tag-select"
+                    className="mb-1.5 block text-base font-bold"
+                  >
+                    Which tag describes this lane?
+                  </label>
+                  <select
+                    id="report-tag-select"
+                    value={selectedTag}
+                    onChange={(e) =>
+                      setSelectedTag(e.target.value as SpotTagKey)
+                    }
+                    className="tap-target w-full rounded-xl border px-3 text-base font-semibold"
+                    style={{
+                      backgroundColor: "var(--color-bg-surface)",
+                      borderColor: "var(--color-border-subtle)",
+                      color: "var(--color-text-primary)",
+                    }}
+                  >
+                    {TAG_OPTIONS.map((t) => (
+                      <option key={t.value} value={t.value}>
+                        {t.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
             </fieldset>
 
             {/* Privacy reassurance — no personal info collected */}

@@ -4,9 +4,12 @@ import {
   Bookmark,
   ChevronRight,
   Clock,
+  Compass,
   FileText,
   Footprints,
+  Megaphone,
   Scale,
+  Tag,
 } from "lucide-react";
 import type { ParkingSpot } from "../types/spot";
 import {
@@ -20,8 +23,14 @@ import { useCompare } from "../context/CompareContext";
 import { useFeedback } from "../context/FeedbackContext";
 import { usePreferences } from "../context/PreferencesContext";
 import { useSavedLanes } from "../context/SavedLanesContext";
+import { useTrip } from "../context/TripContext";
 import { DemoDataBadge } from "./DemoDataBanner";
-import { ConfidenceBadge, RuleStateBadge } from "./RuleAndConfidenceBadges";
+import {
+  ConfidenceBadge,
+  FreshnessTierBadge,
+  OccupiedBadge,
+  RuleStateBadge,
+} from "./RuleAndConfidenceBadges";
 import { StatusBadge } from "./StatusBadge";
 
 interface SpotCardProps {
@@ -32,12 +41,32 @@ export function SpotCard({ spot }: SpotCardProps) {
   const { formatWalkLabel } = usePreferences();
   const { isSaved, toggleSaved } = useSavedLanes();
   const { isSelected, toggleCompare } = useCompare();
+  const { isPreferredLane, togglePreferredLane } = useTrip();
   const { showToast } = useFeedback();
 
   const saved = isSaved(spot.id);
   const compared = isSelected(spot.id);
+  const inTrip = isPreferredLane(spot.id);
   const stale = isStaleReport(spot.last_checked_at);
   const priceDisplay = formatPrice(spot.price_text, spot.price_verified);
+
+  function handleTripToggle() {
+    const res = togglePreferredLane(spot.id);
+    if (res === "full") {
+      showToast({
+        variant: "rate_limit",
+        title: "Trip holds up to 3 preferred lanes",
+        message: "Remove one from My trip first.",
+      });
+    } else {
+      showToast({
+        variant: "success",
+        title:
+          res === "added" ? "Added to My trip" : "Removed from My trip",
+        message: spot.name,
+      });
+    }
+  }
 
   function handleSaveToggle() {
     const added = toggleSaved(spot.id);
@@ -73,9 +102,44 @@ export function SpotCard({ spot }: SpotCardProps) {
       className="rounded-2xl border p-4"
       style={{
         backgroundColor: "var(--color-bg-surface)",
-        borderColor: "var(--color-border-card)",
+        borderColor: spot.is_occupied
+          ? "var(--color-status-full-marker)"
+          : "var(--color-border-card)",
       }}
     >
+      {spot.active_notices && spot.active_notices.length > 0 && (
+        <div
+          className="mb-3 flex items-start gap-2 rounded-xl border px-3 py-2 text-sm font-bold"
+          style={{
+            backgroundColor: "var(--color-demo-banner-bg)",
+            borderColor: "var(--color-demo-banner-border)",
+            color: "var(--color-demo-text)",
+          }}
+        >
+          <Megaphone className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+          <span>
+            {spot.active_notices[0].title}: {spot.active_notices[0].body}
+          </span>
+        </div>
+      )}
+
+      {spot.is_occupied && (
+        <div
+          className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 text-sm font-bold"
+          style={{
+            backgroundColor: "var(--color-status-full-bg)",
+            borderColor: "var(--color-status-full-marker)",
+            color: "var(--color-status-full-text)",
+          }}
+        >
+          <OccupiedBadge label={spot.occupancy_label || "Occupied"} />
+          <span>
+            {spot.occupied_since
+              ? `Occupied since ${formatRelativeTime(spot.occupied_since)}`
+              : "Currently reported occupied"}
+          </span>
+        </div>
+      )}
       <div className="flex items-start justify-between gap-2">
         <Link
           to={`/spot/${spot.id}`}
@@ -113,13 +177,17 @@ export function SpotCard({ spot }: SpotCardProps) {
             <StatusBadge status={spot.status} label={spot.status_label} />
           </div>
 
-          {/* Time-aware rule state + confidence (always icon + text) */}
+          {/* Time-aware rule state + confidence + freshness tier (always icon + text) */}
           <div className="mt-2 flex flex-wrap items-center gap-2">
             <RuleStateBadge
               kind={spot.rule_state_kind}
               minutesUntil={spot.rule_minutes_until}
               ruleText={spot.rule_state_text}
               compact
+            />
+            <FreshnessTierBadge
+              tier={spot.freshness_tier}
+              label={spot.freshness_label}
             />
             <ConfidenceBadge
               level={spot.confidence_level}
@@ -216,8 +284,57 @@ export function SpotCard({ spot }: SpotCardProps) {
           >
             <Scale className="h-5 w-5" aria-hidden="true" />
           </button>
+
+          <button
+            type="button"
+            onClick={handleTripToggle}
+            aria-pressed={inTrip}
+            aria-label={
+              inTrip
+                ? `Remove ${spot.name} from My trip`
+                : `Add ${spot.name} to My trip`
+            }
+            title="Add to My trip (up to 3 lanes)"
+            className="tap-target inline-flex items-center justify-center rounded-xl border"
+            style={
+              inTrip
+                ? {
+                    backgroundColor: "var(--color-header-bg)",
+                    borderColor: "var(--color-header-bg)",
+                    color: "var(--color-header-text)",
+                  }
+                : {
+                    backgroundColor: "var(--color-bg-page)",
+                    borderColor: "var(--color-border-subtle)",
+                    color: "var(--color-text-primary)",
+                  }
+            }
+          >
+            <Compass className="h-5 w-5" aria-hidden="true" />
+          </button>
         </div>
       </div>
+
+      {spot.tags && spot.tags.length > 0 && (
+        <div className="mt-2 flex flex-wrap gap-1.5">
+          {spot.tags.slice(0, 3).map((t) => (
+            <span
+              key={t.id}
+              className="inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-semibold"
+              style={{
+                backgroundColor: "var(--color-bg-page)",
+                borderColor: "var(--color-border-subtle)",
+                color: "var(--color-text-secondary)",
+              }}
+            >
+              <Tag className="h-3 w-3 shrink-0" aria-hidden="true" />
+              <span>
+                {t.label} · {t.attribution}
+              </span>
+            </span>
+          ))}
+        </div>
+      )}
 
       <div className="mt-3 flex flex-wrap gap-2">
         <span

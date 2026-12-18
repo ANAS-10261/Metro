@@ -6,6 +6,8 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { occupySpot, releaseSpot } from "../lib/api";
+import { getAnonymousDeviceId } from "../lib/deviceId";
 import type { ParkingSpot, RuleWindow } from "../types/spot";
 
 const STORAGE_KEY = "lanespot_nagpur_park_timer_v1";
@@ -49,8 +51,8 @@ function readParkedSession(): ParkedSession | null {
 
 interface ParkTimerContextValue {
   parked: ParkedSession | null;
-  startParking: (spot: ParkingSpot) => void;
-  clearParking: () => void;
+  startParking: (spot: ParkingSpot) => Promise<void>;
+  clearParking: () => Promise<void>;
 }
 
 const ParkTimerContext = createContext<ParkTimerContextValue | null>(null);
@@ -70,7 +72,7 @@ export function ParkTimerProvider({ children }: { children: ReactNode }) {
     }
   }, [parked]);
 
-  const startParking = useCallback((spot: ParkingSpot) => {
+  const startParking = useCallback(async (spot: ParkingSpot) => {
     setParked({
       spot_id: spot.id,
       spot_name: spot.name,
@@ -79,11 +81,27 @@ export function ParkTimerProvider({ children }: { children: ReactNode }) {
       car_lng: spot.lng,
       rule_windows: spot.rule_windows ?? [],
     });
+
+    try {
+      await occupySpot(spot.id, getAnonymousDeviceId());
+    } catch {
+      // Keep local park timer working even if offline
+    }
+    window.dispatchEvent(new CustomEvent("lanespot:occupancy-changed"));
   }, []);
 
-  const clearParking = useCallback(() => {
+  const clearParking = useCallback(async () => {
+    const current = parked;
     setParked(null);
-  }, []);
+    if (current) {
+      try {
+        await releaseSpot(current.spot_id, getAnonymousDeviceId());
+      } catch {
+        // Safely ignore if offline
+      }
+    }
+    window.dispatchEvent(new CustomEvent("lanespot:occupancy-changed"));
+  }, [parked]);
 
   return (
     <ParkTimerContext.Provider value={{ parked, startParking, clearParking }}>

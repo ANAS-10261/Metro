@@ -19,6 +19,7 @@ import type { ParkingSpot } from "../types/spot";
 import { DemoDataBadge } from "../components/DemoDataBanner";
 import {
   ConfidenceBadge,
+  OccupiedBadge,
   RuleStateBadge,
 } from "../components/RuleAndConfidenceBadges";
 import { StatusBadge } from "../components/StatusBadge";
@@ -242,10 +243,15 @@ export function ComparePage() {
                 </th>
                 {spots.map((spot) => (
                   <td key={spot.id} className="p-4">
-                    <StatusBadge
-                      status={spot.status}
-                      label={spot.status_label}
-                    />
+                    <div className="flex flex-wrap gap-1.5">
+                      {spot.is_occupied && (
+                        <OccupiedBadge label={spot.occupancy_label || "Occupied"} />
+                      )}
+                      <StatusBadge
+                        status={spot.status}
+                        label={spot.status_label}
+                      />
+                    </div>
                   </td>
                 ))}
               </tr>

@@ -18,6 +18,11 @@ export type RuleStateKind =
 
 export type ConfidenceLevel = "confirmed_today" | "checked" | "needs_recheck";
 
+export type FreshnessTier =
+  | "field_checked_this_week"
+  | "checked_this_month"
+  | "older_recheck_needed";
+
 export interface SpotTimeRule {
   id: number;
   days: string;
@@ -32,6 +37,52 @@ export interface RuleWindow {
   end: string;
   kind: string;
   text: string;
+}
+
+export type SpotTagKey =
+  | "guard_present"
+  | "well_lit"
+  | "narrow_lane"
+  | "shaded"
+  | "near_clinic_or_atm";
+
+export interface SpotTagItem {
+  id: number;
+  tag: SpotTagKey;
+  label: string;
+  source: string;
+  created_at: string;
+  attribution: string;
+}
+
+export interface SpotChangeLogItem {
+  id: number;
+  field: string;
+  old_value: string;
+  new_value: string;
+  changed_at: string;
+  via_report_id: number | null;
+}
+
+export interface ActiveNotice {
+  id: number;
+  title: string;
+  body: string;
+  starts_at: string;
+  ends_at: string;
+}
+
+export interface AlternateSpot {
+  id: number;
+  name: string;
+  walking_distance_m: number;
+  walking_time_min: number;
+  status: SpotStatus;
+  status_label: string;
+  rule_state: string;
+  rule_state_kind: RuleStateKind;
+  is_demo: boolean;
+  why_recommended: string;
 }
 
 export interface ParkingSpot {
@@ -66,6 +117,25 @@ export interface ParkingSpot {
   confidence_score: number;
   drivers_today: number;
   days_since_check: number;
+  freshness_tier: FreshnessTier;
+  freshness_label: string;
+  peak_pattern_count: number;
+  peak_pattern_label: string;
+  photo_url?: string | null;
+  access_confirmed?: boolean;
+  rules_read_on_site?: boolean;
+  is_occupied: boolean;
+  active_parked_count: number;
+  occupied_since: string | null;
+  occupancy_label: string | null;
+  max_stay_minutes?: number | null;
+  entry_hint?: string | null;
+  entry_photo_url?: string | null;
+  partner_token?: string | null;
+  tags?: SpotTagItem[];
+  active_notices?: ActiveNotice[];
+  change_log?: SpotChangeLogItem[];
+  alternate_spot?: AlternateSpot | null;
 }
 
 export interface OriginPoint {
@@ -105,7 +175,8 @@ export type ReportType =
   | "access_blocked"
   | "rule_changed"
   | "details_incorrect"
-  | "open";
+  | "open"
+  | "add_tag";
 
 export type ReviewStatus = "pending" | "approved" | "rejected";
 
@@ -130,6 +201,8 @@ export interface AdminReport extends ReportRecord {
   spot_status: SpotStatus;
   spot_status_label: string;
   spot_needs_manual_check: boolean;
+  proposed_tag?: SpotTagKey | null;
+  note?: string | null;
 }
 
 export interface AdminReportsResponse {
@@ -170,10 +243,27 @@ export interface MyReportItem {
   review_status_label: "In review" | "Reviewed" | "Not accepted";
 }
 
+export interface MySuggestionItem {
+  id: number;
+  landmark: string;
+  vehicle_type: AllowedVehicles;
+  created_at: string;
+  review_status: ReviewStatus;
+  review_status_label: "In review" | "Reviewed" | "Not accepted";
+}
+
+export interface ScoutBadge {
+  title: string;
+  approved_suggestions: number;
+}
+
 export interface MyReportsResponse {
   demo_data: boolean;
   count: number;
   reports: MyReportItem[];
+  suggestions?: MySuggestionItem[];
+  approved_suggestions_count?: number;
+  scout_badge?: ScoutBadge | null;
 }
 
 export interface CreateSuggestionResponse {
@@ -220,6 +310,25 @@ export interface CreateConfirmationResponse {
   confidence_score: number;
   drivers_today: number;
   days_since_check: number;
+  freshness_tier: FreshnessTier;
+  freshness_label: string;
+  peak_pattern_count: number;
+  peak_pattern_label: string;
+  photo_url?: string | null;
+  access_confirmed?: boolean;
+  rules_read_on_site?: boolean;
+  is_occupied: boolean;
+  active_parked_count: number;
+  occupied_since: string | null;
+  occupancy_label: string | null;
+  max_stay_minutes?: number | null;
+  entry_hint?: string | null;
+  entry_photo_url?: string | null;
+  partner_token?: string | null;
+  tags?: SpotTagItem[];
+  active_notices?: ActiveNotice[];
+  change_log?: SpotChangeLogItem[];
+  alternate_spot?: AlternateSpot | null;
 }
 
 export type OutcomeKind = "parked" | "lane_full" | "not_found";
@@ -233,6 +342,53 @@ export interface CreateOutcomeResponse {
     outcome: OutcomeKind;
     created_at: string;
   };
+}
+
+export interface DemandHeatmapPoint {
+  lat: number;
+  lng: number;
+  search_count: number;
+  zero_result_count: number;
+  sample_queries: string[];
+}
+
+export interface UnmetSearchRow {
+  query: string;
+  search_count: number;
+  zero_result_count: number;
+  avg_results: number;
+  last_searched_at: string;
+}
+
+export interface AdminDemandResponse {
+  demo_data: boolean;
+  total_logged_searches: number;
+  heatmap_points: DemandHeatmapPoint[];
+  top_unmet_searches: UnmetSearchRow[];
+}
+
+export interface AuditLogEntry {
+  id: number;
+  action: string;
+  target: string;
+  details: string;
+  created_at: string;
+}
+
+export interface AuditLogResponse {
+  demo_data: boolean;
+  count: number;
+  entries: AuditLogEntry[];
+}
+
+export interface FieldCheckResponse {
+  ok: boolean;
+  action: "field_check_create" | "field_check_update";
+  message: string;
+  spot_id: number;
+  photo_url: string | null;
+  last_checked_at: string;
+  is_demo: boolean;
 }
 
 export type RulesFilter = "all" | "free_only" | "public_lane" | "free_and_public";
@@ -249,3 +405,59 @@ export const DEMO_BUSY_STREET_STOP: OriginPoint = {
   lat: 21.1422,
   lng: 79.0626,
 };
+
+
+export interface ParsedSearchFilters {
+  vehicle: SelectedVehicle | null;
+  max_distance: number | null;
+  price: "free" | "any";
+  stay_minutes: number | null;
+  arrival_time: string | null;
+  landmark: string | null;
+}
+
+export interface ParseSearchResponse {
+  demo_data: boolean;
+  parser_mode: "llm" | "keyword_fallback";
+  filters: ParsedSearchFilters;
+}
+
+export interface AdminNotice {
+  id: number;
+  title: string;
+  body: string;
+  affected_spot_ids: number[];
+  starts_at: string;
+  ends_at: string;
+  created_at: string;
+  is_active_now: boolean;
+}
+
+export interface AdminNoticesResponse {
+  demo_data: boolean;
+  count: number;
+  notices: AdminNotice[];
+}
+
+export interface AdminSuggestion {
+  id: number;
+  landmark: string;
+  vehicle_type: AllowedVehicles;
+  rules: string;
+  photo_name: string | null;
+  created_at: string;
+  review_status: ReviewStatus;
+}
+
+export interface AdminSuggestionsResponse {
+  demo_data: boolean;
+  count: number;
+  suggestions: AdminSuggestion[];
+}
+
+export interface ReliefTodayResponse {
+  demo_data: boolean;
+  date_ist: string;
+  directions_opened_today: number;
+  label: string;
+}

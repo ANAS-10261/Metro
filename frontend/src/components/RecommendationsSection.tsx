@@ -10,7 +10,11 @@ import {
 import type { RecommendedSpot, SelectedVehicle } from "../types/spot";
 import { formatRelativeTime } from "../lib/format";
 import { DemoDataBadge } from "./DemoDataBanner";
-import { ConfidenceBadge, RuleStateBadge } from "./RuleAndConfidenceBadges";
+import {
+  ConfidenceBadge,
+  OccupiedBadge,
+  RuleStateBadge,
+} from "./RuleAndConfidenceBadges";
 import { StatusBadge } from "./StatusBadge";
 
 interface RecommendationsSectionProps {
@@ -165,6 +169,9 @@ export function RecommendationsSection({
                       status={spot.status}
                       label={spot.status_label}
                     />
+                    {spot.is_occupied && (
+                      <OccupiedBadge label={spot.occupancy_label || "Occupied"} />
+                    )}
                     <RuleStateBadge
                       kind={spot.rule_state_kind}
                       minutesUntil={spot.rule_minutes_until}

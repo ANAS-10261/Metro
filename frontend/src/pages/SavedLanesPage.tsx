@@ -14,6 +14,7 @@ import { fetchSpots } from "../lib/api";
 import { formatRelativeTime } from "../lib/format";
 import type { ParkingSpot } from "../types/spot";
 import { DemoDataBadge } from "../components/DemoDataBanner";
+import { OccupiedBadge } from "../components/RuleAndConfidenceBadges";
 import { StatusBadge } from "../components/StatusBadge";
 import { WarliSavedEmpty } from "../components/WarliIllustrations";
 import { useFeedback } from "../context/FeedbackContext";
@@ -216,6 +217,9 @@ export function SavedLanesPage() {
                       status={spot.status}
                       label={spot.status_label}
                     />
+                    {spot.is_occupied && (
+                      <OccupiedBadge label={spot.occupancy_label || "Occupied"} />
+                    )}
                   </div>
 
                   <p

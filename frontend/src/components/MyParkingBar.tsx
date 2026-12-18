@@ -127,12 +127,12 @@ export function MyParkingBar() {
     }
   }
 
-  function handleEndParking() {
-    clearParking();
+  async function handleEndParking() {
+    await clearParking();
     showToast({
       variant: "success",
-      title: "Park timer cleared",
-      message: "Saved only on this device.",
+      title: "Spot released",
+      message: "Your park timer ended and this spot is no longer marked occupied by you.",
     });
   }
 
@@ -141,7 +141,7 @@ export function MyParkingBar() {
   return (
     <aside
       aria-label="My parking timer"
-      className="border-b"
+      className="print:hidden border-b"
       style={{
         backgroundColor: "var(--color-status-open-bg)",
         borderColor: "var(--color-status-open-marker)",
@@ -175,7 +175,7 @@ export function MyParkingBar() {
               </div>
               <p className="mt-0.5 mb-0 inline-flex items-center gap-1.5 text-sm font-semibold">
                 <Clock className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <span>Parked for {formatElapsed(parked.parked_at, nowMs)} (saved on this device only)</span>
+                <span>Parked for {formatElapsed(parked.parked_at, nowMs)} · Shown as occupied to everyone</span>
               </p>
             </div>
           </div>
@@ -213,7 +213,7 @@ export function MyParkingBar() {
 
             <button
               type="button"
-              onClick={handleEndParking}
+              onClick={() => void handleEndParking()}
               className="tap-target inline-flex items-center justify-center gap-1 rounded-xl border px-3 text-sm font-bold"
               style={{
                 backgroundColor: "var(--color-bg-surface)",

@@ -37,7 +37,7 @@ export function DemoDataBanner({
   return (
     <aside
       aria-label="Demo data notice"
-      className="border-b"
+      className="print:hidden border-b"
       style={{
         backgroundColor: "var(--color-demo-banner-bg)",
         borderColor: "var(--color-demo-banner-border)",

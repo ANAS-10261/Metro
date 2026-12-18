@@ -4,6 +4,7 @@ import {
   AlertCircle,
   Bike,
   Car,
+  Clock,
   HelpCircle,
   Info,
   List,
@@ -14,9 +15,18 @@ import {
   RotateCcw,
   Search,
   SearchX,
+  Sparkles,
+  WifiOff,
   X,
 } from "lucide-react";
-import { fetchLandmarks, fetchRecommendations, fetchSpots } from "../lib/api";
+import {
+  fetchLandmarks,
+  fetchRecommendations,
+  fetchSpots,
+  parseNaturalSearch,
+} from "../lib/api";
+import { formatAbsoluteTime, formatRelativeTime } from "../lib/format";
+import { readCachedSpots, saveCachedSpots } from "../lib/offlineCache";
 import {
   type DemoLandmark,
   type ParkingSpot,
@@ -29,7 +39,11 @@ import { DemoDataBadge } from "../components/DemoDataBanner";
 import { RecommendationsSection } from "../components/RecommendationsSection";
 import { SpotCard } from "../components/SpotCard";
 import { SpotsMap } from "../components/SpotsMap";
+import { TripViewCard } from "../components/TripViewCard";
+import { VoiceSearchButton } from "../components/VoiceSearchButton";
+import { useFeedback } from "../context/FeedbackContext";
 import { usePreferences } from "../context/PreferencesContext";
+import { useTrip } from "../context/TripContext";
 
 type ViewMode = "map" | "list";
 type LoadState = "loading" | "ready" | "error";
@@ -41,9 +55,20 @@ const INITIAL_FILTERS: SpotFilters = {
   rules: "all",
 };
 
+const STAY_OPTIONS: { value: string; label: string }[] = [
+  { value: "", label: "Any stay length" },
+  { value: "30", label: "30 min" },
+  { value: "60", label: "1 h" },
+  { value: "120", label: "2 h" },
+  { value: "240", label: "4 h+" },
+];
+
 /**
  * Explore / Home screen:
- * - Mobile 390px: stacked controls with Map/List toggle
+ * - Plan ahead: arrival time picker + stay length selector
+ * - Natural-language search + editable parsed chips + Web Speech API voice search
+ * - Trip view (saved destination + up to 3 preferred lanes)
+ * - Offline cache fallback ("Last synced <time>")
  * - Desktop 1440px (lg+): filters on top, list on left, sticky map on right
  */
 export function HomePage() {
@@ -53,6 +78,8 @@ export function HomePage() {
     setOriginPoint,
     resetOriginToDharampeth,
   } = usePreferences();
+  const { setTripDestination } = useTrip();
+  const { showToast } = useFeedback();
 
   const [selectedVehicle, setSelectedVehicle] = useState<SelectedVehicle>("4W");
   const [landmarks, setLandmarks] = useState<DemoLandmark[]>([]);
@@ -60,6 +87,21 @@ export function HomePage() {
     useState<string>("main-road-stop");
   const [isLocating, setIsLocating] = useState<boolean>(false);
   const [locationNotice, setLocationNotice] = useState<string>("");
+
+  // Plan ahead state
+  const [arrivalTime, setArrivalTime] = useState<string>(""); // "" = now, else "HH:MM"
+  const [stayMinutes, setStayMinutes] = useState<number | null>(null);
+
+  // Natural-language parser state
+  const [nlInput, setNlInput] = useState<string>("");
+  const [isParsing, setIsParsing] = useState<boolean>(false);
+  const [parsedMode, setParsedMode] = useState<
+    "llm" | "keyword_fallback" | null
+  >(null);
+  const [customMaxDist, setCustomMaxDist] = useState<number | null>(null);
+
+  // Offline cache banner state
+  const [offlineSyncedAt, setOfflineSyncedAt] = useState<string | null>(null);
 
   const [recommendations, setRecommendations] = useState<RecommendedSpot[]>([]);
   const [recsLoading, setRecsLoading] = useState<boolean>(true);
@@ -72,14 +114,25 @@ export function HomePage() {
   const [errorMessage, setErrorMessage] = useState<string>("");
   const [reloadCounter, setReloadCounter] = useState<number>(0);
 
+  const effectiveMaxDistStr = customMaxDist
+    ? String(customMaxDist)
+    : filters.maxDistance;
+
   const hasActiveFilters =
     filters.q.trim() !== "" ||
     filters.vehicle !== "" ||
-    filters.maxDistance !== "" ||
-    filters.rules !== "all";
+    effectiveMaxDistStr !== "" ||
+    filters.rules !== "all" ||
+    arrivalTime !== "" ||
+    stayMinutes !== null;
 
   const clearFilters = useCallback(() => {
     setFilters(INITIAL_FILTERS);
+    setCustomMaxDist(null);
+    setArrivalTime("");
+    setStayMinutes(null);
+    setNlInput("");
+    setParsedMode(null);
   }, []);
 
   const retryLoad = useCallback(() => {
@@ -159,13 +212,93 @@ export function HomePage() {
         { name: found.name, lat: found.lat, lng: found.lng },
         false
       );
+      setTripDestination(found.id, found.name);
       setLocationNotice(
         `Ranking side lanes by walking distance to ${found.name} (Demo destination).`
       );
     },
-    [landmarks, setOriginPoint]
+    [landmarks, setOriginPoint, setTripDestination]
   );
 
+  const runNaturalLanguageParse = useCallback(
+    async (rawQuery: string) => {
+      const cleaned = rawQuery.trim();
+      if (!cleaned) return;
+      setIsParsing(true);
+      try {
+        const res = await parseNaturalSearch(cleaned);
+        const f = res.filters;
+        setParsedMode(res.parser_mode);
+
+        if (f.vehicle) {
+          setSelectedVehicle(f.vehicle);
+          setFilters((prev) => ({ ...prev, vehicle: f.vehicle ?? "" }));
+        }
+        if (f.price === "free") {
+          setFilters((prev) => ({
+            ...prev,
+            rules:
+              prev.rules === "public_lane" ? "free_and_public" : "free_only",
+          }));
+        }
+        if (f.max_distance) {
+          if (
+            f.max_distance === 200 ||
+            f.max_distance === 350 ||
+            f.max_distance === 500
+          ) {
+            setCustomMaxDist(null);
+            setFilters((prev) => ({
+              ...prev,
+              maxDistance: String(f.max_distance) as SpotFilters["maxDistance"],
+            }));
+          } else {
+            setCustomMaxDist(f.max_distance);
+            setFilters((prev) => ({ ...prev, maxDistance: "" }));
+          }
+        }
+        if (f.stay_minutes) {
+          setStayMinutes(f.stay_minutes);
+        }
+        if (f.arrival_time) {
+          setArrivalTime(f.arrival_time);
+        }
+        if (f.landmark) {
+          const matchedLm = landmarks.find((l) => l.id === f.landmark);
+          if (matchedLm) {
+            setSelectedLandmarkId(matchedLm.id);
+            setOriginPoint(
+              {
+                name: matchedLm.name,
+                lat: matchedLm.lat,
+                lng: matchedLm.lng,
+              },
+              false
+            );
+            setTripDestination(matchedLm.id, matchedLm.name);
+          }
+        }
+        // Clear raw text filter so structured parsed chips drive the search cleanly
+        setFilters((prev) => ({ ...prev, q: "" }));
+        showToast({
+          variant: "success",
+          title: "Search filters applied",
+          message:
+            res.parser_mode === "llm"
+              ? "Parsed into editable filter chips below."
+              : "Parsed using keyword matching — edit any chip below.",
+        });
+      } catch {
+        // Fallback: use as normal text search
+        setFilters((prev) => ({ ...prev, q: cleaned }));
+      } finally {
+        setIsParsing(false);
+      }
+    },
+    [landmarks, setOriginPoint, setTripDestination, showToast]
+  );
+
+  // Recommendations query (with Plan-ahead arrival time & stay length)
   useEffect(() => {
     const controller = new AbortController();
     setRecsLoading(true);
@@ -176,6 +309,8 @@ export function HomePage() {
         lat: origin.lat,
         lng: origin.lng,
         vehicle: selectedVehicle,
+        at: arrivalTime || undefined,
+        stayMinutes,
       },
       controller.signal
     )
@@ -198,21 +333,49 @@ export function HomePage() {
     return () => {
       controller.abort();
     };
-  }, [origin.lat, origin.lng, selectedVehicle, reloadCounter]);
+  }, [
+    origin.lat,
+    origin.lng,
+    selectedVehicle,
+    arrivalTime,
+    stayMinutes,
+    reloadCounter,
+  ]);
 
+  // Spots list query (with Plan-ahead & Offline cache fallback)
   useEffect(() => {
     const controller = new AbortController();
     setLoadState("loading");
     setErrorMessage("");
 
+    const effectiveFilters: SpotFilters = {
+      ...filters,
+      maxDistance: effectiveMaxDistStr as SpotFilters["maxDistance"],
+    };
+
     const timerId = window.setTimeout(() => {
-      fetchSpots(filters, origin, controller.signal)
+      fetchSpots(effectiveFilters, origin, controller.signal, {
+        at: arrivalTime || undefined,
+        stayMinutes,
+      })
         .then((data) => {
           setSpots(data.spots);
+          setOfflineSyncedAt(null);
           setLoadState("ready");
+          if (!hasActiveFilters) {
+            saveCachedSpots(data.spots);
+          }
         })
         .catch((err: unknown) => {
           if (err instanceof DOMException && err.name === "AbortError") {
+            return;
+          }
+          // Offline fallback: show cached spots & rules with "Last synced <time>"
+          const cached = readCachedSpots();
+          if (cached && cached.spots.length > 0) {
+            setSpots(cached.spots);
+            setOfflineSyncedAt(cached.syncedAt);
+            setLoadState("ready");
             return;
           }
           setErrorMessage(
@@ -228,21 +391,107 @@ export function HomePage() {
       window.clearTimeout(timerId);
       controller.abort();
     };
-  }, [filters, origin, reloadCounter]);
+  }, [
+    filters,
+    effectiveMaxDistStr,
+    origin,
+    arrivalTime,
+    stayMinutes,
+    reloadCounter,
+    hasActiveFilters,
+  ]);
+
+  // Silent background refresh so occupancy changes appear to everyone
+  useEffect(() => {
+    const syncOccupancy = () => {
+      if (document.visibilityState !== "visible" || !navigator.onLine) return;
+      const effectiveFilters: SpotFilters = {
+        ...filters,
+        maxDistance: effectiveMaxDistStr as SpotFilters["maxDistance"],
+      };
+      fetchSpots(effectiveFilters, origin, undefined, {
+        at: arrivalTime || undefined,
+        stayMinutes,
+      })
+        .then((data) => {
+          setSpots(data.spots);
+          setOfflineSyncedAt(null);
+        })
+        .catch(() => {});
+      fetchRecommendations({
+        lat: origin.lat,
+        lng: origin.lng,
+        vehicle: selectedVehicle,
+        at: arrivalTime || undefined,
+        stayMinutes,
+      })
+        .then((data) => setRecommendations(data.recommendations))
+        .catch(() => {});
+    };
+
+    window.addEventListener("lanespot:occupancy-changed", syncOccupancy);
+    window.addEventListener("focus", syncOccupancy);
+    const interval = window.setInterval(syncOccupancy, 10_000);
+    return () => {
+      window.removeEventListener("lanespot:occupancy-changed", syncOccupancy);
+      window.removeEventListener("focus", syncOccupancy);
+      window.clearInterval(interval);
+    };
+  }, [
+    filters,
+    effectiveMaxDistStr,
+    origin,
+    selectedVehicle,
+    arrivalTime,
+    stayMinutes,
+  ]);
 
   return (
     <main className="mx-auto max-w-7xl px-4 py-4">
-      {/* Top Filters & Controls Bar (full width on Desktop 1440) */}
+      {/* Offline cached notice ("Last synced <time>") */}
+      {offlineSyncedAt && (
+        <aside
+          role="status"
+          className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl border px-4 py-3 text-sm font-bold"
+          style={{
+            backgroundColor: "var(--color-status-recent-bg)",
+            borderColor: "var(--color-demo-banner-border)",
+            color: "var(--color-status-recent-text)",
+          }}
+        >
+          <span className="inline-flex items-center gap-2">
+            <WifiOff className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>
+              Offline cache · Last synced {formatRelativeTime(offlineSyncedAt)}{" "}
+              ({formatAbsoluteTime(offlineSyncedAt)})
+            </span>
+          </span>
+          <button
+            type="button"
+            onClick={retryLoad}
+            className="tap-target rounded-xl border px-3 text-xs font-extrabold"
+            style={{
+              backgroundColor: "var(--color-bg-surface)",
+              borderColor: "var(--color-demo-banner-border)",
+              color: "var(--color-text-primary)",
+            }}
+          >
+            Refresh
+          </button>
+        </aside>
+      )}
+
+      {/* Top Filters, Plan Ahead & Natural-Language + Voice Search Bar */}
       <section
-        aria-label="Vehicle, location, search, and filters"
+        aria-label="Vehicle, natural search, plan ahead, and filters"
         className="mb-6 space-y-4 rounded-2xl border p-4"
         style={{
           backgroundColor: "var(--color-bg-surface)",
           borderColor: "var(--color-border-card)",
         }}
       >
+        {/* Row 1: Vehicle + Natural-language & Voice search */}
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-12 lg:items-end">
-          {/* Vehicle selector */}
           <div className="lg:col-span-4">
             <p
               id="vehicle-selector-label"
@@ -301,113 +550,149 @@ export function HomePage() {
             </div>
           </div>
 
-          {/* Search box */}
-          <div className="lg:col-span-4">
+          {/* Natural-language search + Voice search */}
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void runNaturalLanguageParse(nlInput);
+            }}
+            className="lg:col-span-8"
+          >
             <label
-              htmlFor="spot-search"
+              htmlFor="nl-spot-search"
               className="mb-1.5 block text-sm font-bold"
               style={{ color: "var(--color-text-secondary)" }}
             >
-              पार्किंग शोधा · Search side lanes
+              पार्किंग शोधा · Ask in English, मराठी or हिंदी
             </label>
-            <div className="relative">
-              <Search
-                className="pointer-events-none absolute top-1/2 left-4 h-5 w-5 -translate-y-1/2"
-                style={{ color: "var(--color-text-secondary)" }}
-                aria-hidden="true"
-              />
-              <input
-                id="spot-search"
-                type="search"
-                value={filters.q}
-                onChange={(e) =>
-                  setFilters((prev) => ({ ...prev, q: e.target.value }))
-                }
-                placeholder="Search lane name or rules..."
-                className="tap-target w-full rounded-xl border pr-12 pl-12 text-base"
+            <div className="flex flex-wrap gap-2">
+              <div className="relative min-w-[200px] flex-1">
+                <Search
+                  className="pointer-events-none absolute top-1/2 left-4 h-5 w-5 -translate-y-1/2"
+                  style={{ color: "var(--color-text-secondary)" }}
+                  aria-hidden="true"
+                />
+                <input
+                  id="nl-spot-search"
+                  type="search"
+                  value={nlInput}
+                  onChange={(e) => {
+                    setNlInput(e.target.value);
+                    setFilters((prev) => ({ ...prev, q: e.target.value }));
+                  }}
+                  placeholder='Try "free car near market for 2 hours at 6 pm"'
+                  className="tap-target w-full rounded-xl border pr-10 pl-12 text-base"
+                  style={{
+                    backgroundColor: "var(--color-bg-page)",
+                    borderColor: "var(--color-border-subtle)",
+                    color: "var(--color-text-primary)",
+                  }}
+                />
+                {nlInput && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNlInput("");
+                      setFilters((prev) => ({ ...prev, q: "" }));
+                    }}
+                    aria-label="Clear search text"
+                    className="tap-target absolute top-1/2 right-1 flex -translate-y-1/2 items-center justify-center rounded-lg"
+                    style={{ color: "var(--color-text-secondary)" }}
+                  >
+                    <X className="h-5 w-5" aria-hidden="true" />
+                  </button>
+                )}
+              </div>
+
+              <button
+                type="submit"
+                disabled={isParsing || !nlInput.trim()}
+                className="tap-target inline-flex items-center justify-center gap-1.5 rounded-xl px-4 text-sm font-extrabold disabled:opacity-60"
                 style={{
-                  backgroundColor: "var(--color-bg-page)",
-                  borderColor: "var(--color-border-subtle)",
-                  color: "var(--color-text-primary)",
+                  backgroundColor: "var(--color-accent)",
+                  color: "var(--color-accent-text)",
+                }}
+              >
+                {isParsing ? (
+                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Sparkles className="h-4 w-4 shrink-0" aria-hidden="true" />
+                )}
+                <span>Parse filters</span>
+              </button>
+
+              <VoiceSearchButton
+                onTranscript={(text) => {
+                  setNlInput(text);
+                  void runNaturalLanguageParse(text);
                 }}
               />
-              {filters.q && (
+            </div>
+          </form>
+        </div>
+
+        {/* Row 2: Plan Ahead (Arrival time + Stay length) + Destination + Location */}
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-12 lg:items-end">
+          {/* Arrival time picker */}
+          <div className="lg:col-span-3">
+            <label
+              htmlFor="plan-arrival-time"
+              className="mb-1 block text-sm font-semibold"
+              style={{ color: "var(--color-text-secondary)" }}
+            >
+              Arrival time (default: now)
+            </label>
+            <div className="flex items-center gap-1">
+              <div className="relative flex-1">
+                <Clock
+                  className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2"
+                  style={{ color: "var(--color-text-secondary)" }}
+                  aria-hidden="true"
+                />
+                <input
+                  id="plan-arrival-time"
+                  type="time"
+                  value={arrivalTime}
+                  onChange={(e) => setArrivalTime(e.target.value)}
+                  className="tap-target w-full rounded-xl border pr-2 pl-9 text-base font-medium"
+                  style={{
+                    backgroundColor: "var(--color-bg-page)",
+                    borderColor: "var(--color-border-subtle)",
+                    color: "var(--color-text-primary)",
+                  }}
+                />
+              </div>
+              {arrivalTime && (
                 <button
                   type="button"
-                  onClick={() => setFilters((prev) => ({ ...prev, q: "" }))}
-                  aria-label="Clear search text"
-                  className="tap-target absolute top-1/2 right-1 flex -translate-y-1/2 items-center justify-center rounded-lg"
-                  style={{ color: "var(--color-text-secondary)" }}
+                  onClick={() => setArrivalTime("")}
+                  className="tap-target rounded-xl border px-2.5 text-xs font-bold"
+                  style={{
+                    backgroundColor: "var(--color-bg-page)",
+                    borderColor: "var(--color-border-subtle)",
+                    color: "var(--color-text-primary)",
+                  }}
                 >
-                  <X className="h-5 w-5" aria-hidden="true" />
+                  Now
                 </button>
               )}
             </div>
           </div>
 
-          {/* Location button */}
-          <div className="flex flex-wrap items-center gap-2 lg:col-span-4 lg:justify-end">
-            <button
-              type="button"
-              onClick={handleFindNearMe}
-              disabled={isLocating}
-              className="tap-target inline-flex w-full items-center justify-center gap-2 rounded-xl px-4 text-base font-bold disabled:opacity-60 sm:w-auto"
-              style={{
-                backgroundColor: "var(--color-accent)",
-                color: "var(--color-accent-text)",
-              }}
-            >
-              {isLocating ? (
-                <>
-                  <Loader2
-                    className="h-5 w-5 animate-spin shrink-0"
-                    aria-hidden="true"
-                  />
-                  <span>Finding location...</span>
-                </>
-              ) : (
-                <>
-                  <LocateFixed className="h-5 w-5 shrink-0" aria-hidden="true" />
-                  <span>Find parking near me</span>
-                </>
-              )}
-            </button>
-
-            {isUsingBrowserLocation && (
-              <button
-                type="button"
-                onClick={handleResetDemoStop}
-                className="tap-target inline-flex w-full items-center justify-center gap-1 rounded-xl border px-3 text-sm font-bold sm:w-auto"
-                style={{
-                  backgroundColor: "var(--color-bg-surface)",
-                  borderColor: "var(--color-border-subtle)",
-                  color: "var(--color-text-primary)",
-                }}
-              >
-                <span>Use Dharampeth stop</span>
-              </button>
-            )}
-          </div>
-        </div>
-
-        {/* Filter selects + reference stop strip */}
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 lg:grid-cols-12 lg:items-end">
-          <div className="lg:col-span-3">
+          {/* Stay length selector */}
+          <div className="lg:col-span-2">
             <label
-              htmlFor="filter-distance"
+              htmlFor="plan-stay-length"
               className="mb-1 block text-sm font-semibold"
               style={{ color: "var(--color-text-secondary)" }}
             >
-              Distance
+              Stay length
             </label>
             <select
-              id="filter-distance"
-              value={filters.maxDistance}
+              id="plan-stay-length"
+              value={stayMinutes ? String(stayMinutes) : ""}
               onChange={(e) =>
-                setFilters((prev) => ({
-                  ...prev,
-                  maxDistance: e.target.value as SpotFilters["maxDistance"],
-                }))
+                setStayMinutes(e.target.value ? Number(e.target.value) : null)
               }
               className="tap-target w-full rounded-xl border px-3 text-base font-medium"
               style={{
@@ -416,81 +701,22 @@ export function HomePage() {
                 color: "var(--color-text-primary)",
               }}
             >
-              <option value="">Any distance</option>
-              <option value="200">Within 200 m</option>
-              <option value="350">Within 350 m</option>
-              <option value="500">Within 500 m</option>
+              {STAY_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
             </select>
           </div>
 
-          <div className="lg:col-span-3">
-            <label
-              htmlFor="filter-vehicle"
-              className="mb-1 block text-sm font-semibold"
-              style={{ color: "var(--color-text-secondary)" }}
-            >
-              Vehicle filter
-            </label>
-            <select
-              id="filter-vehicle"
-              value={filters.vehicle}
-              onChange={(e) =>
-                setFilters((prev) => ({
-                  ...prev,
-                  vehicle: e.target.value as SpotFilters["vehicle"],
-                }))
-              }
-              className="tap-target w-full rounded-xl border px-3 text-base font-medium"
-              style={{
-                backgroundColor: "var(--color-bg-page)",
-                borderColor: "var(--color-border-subtle)",
-                color: "var(--color-text-primary)",
-              }}
-            >
-              <option value="">All vehicles</option>
-              <option value="2W">2-Wheeler (2W)</option>
-              <option value="4W">4-Wheeler (4W)</option>
-            </select>
-          </div>
-
-          <div className="lg:col-span-3">
-            <label
-              htmlFor="filter-rules"
-              className="mb-1 block text-sm font-semibold"
-              style={{ color: "var(--color-text-secondary)" }}
-            >
-              Rules
-            </label>
-            <select
-              id="filter-rules"
-              value={filters.rules}
-              onChange={(e) =>
-                setFilters((prev) => ({
-                  ...prev,
-                  rules: e.target.value as RulesFilter,
-                }))
-              }
-              className="tap-target w-full rounded-xl border px-3 text-base font-medium"
-              style={{
-                backgroundColor: "var(--color-bg-page)",
-                borderColor: "var(--color-border-subtle)",
-                color: "var(--color-text-primary)",
-              }}
-            >
-              <option value="all">All rules</option>
-              <option value="free_only">Free only</option>
-              <option value="public_lane">Public lane</option>
-              <option value="free_and_public">Free + Public lane</option>
-            </select>
-          </div>
-
-          <div className="lg:col-span-3">
+          {/* Destination landmark selector */}
+          <div className="lg:col-span-4">
             <label
               htmlFor="destination-landmark"
               className="mb-1 block text-sm font-semibold"
               style={{ color: "var(--color-text-secondary)" }}
             >
-              गंतव्य · Destination (demo)
+              गंतव्य · Destination (demo landmarks)
             </label>
             <div className="relative">
               <MapPin
@@ -530,7 +756,264 @@ export function HomePage() {
               </select>
             </div>
           </div>
+
+          {/* Geolocation button */}
+          <div className="flex flex-wrap gap-2 lg:col-span-3 lg:justify-end">
+            <button
+              type="button"
+              onClick={handleFindNearMe}
+              disabled={isLocating}
+              className="tap-target inline-flex w-full items-center justify-center gap-2 rounded-xl border px-3 text-sm font-bold disabled:opacity-60 sm:w-auto"
+              style={{
+                backgroundColor: "var(--color-bg-page)",
+                borderColor: "var(--color-border-card)",
+                color: "var(--color-text-primary)",
+              }}
+            >
+              {isLocating ? (
+                <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+              ) : (
+                <LocateFixed className="h-4 w-4 shrink-0" aria-hidden="true" />
+              )}
+              <span>Near me</span>
+            </button>
+
+            {isUsingBrowserLocation && (
+              <button
+                type="button"
+                onClick={handleResetDemoStop}
+                className="tap-target inline-flex items-center justify-center rounded-xl border px-3 text-xs font-bold"
+                style={{
+                  backgroundColor: "var(--color-bg-surface)",
+                  borderColor: "var(--color-border-subtle)",
+                  color: "var(--color-text-primary)",
+                }}
+              >
+                Reset
+              </button>
+            )}
+          </div>
         </div>
+
+        {/* Row 3: Classic distance / vehicle / rules dropdowns */}
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <div>
+            <label
+              htmlFor="filter-distance"
+              className="mb-1 block text-sm font-semibold"
+              style={{ color: "var(--color-text-secondary)" }}
+            >
+              Distance
+            </label>
+            <select
+              id="filter-distance"
+              value={filters.maxDistance}
+              onChange={(e) => {
+                setCustomMaxDist(null);
+                setFilters((prev) => ({
+                  ...prev,
+                  maxDistance: e.target.value as SpotFilters["maxDistance"],
+                }));
+              }}
+              className="tap-target w-full rounded-xl border px-3 text-base font-medium"
+              style={{
+                backgroundColor: "var(--color-bg-page)",
+                borderColor: "var(--color-border-subtle)",
+                color: "var(--color-text-primary)",
+              }}
+            >
+              <option value="">Any distance</option>
+              <option value="200">Within 200 m</option>
+              <option value="350">Within 350 m</option>
+              <option value="500">Within 500 m</option>
+            </select>
+          </div>
+
+          <div>
+            <label
+              htmlFor="filter-vehicle"
+              className="mb-1 block text-sm font-semibold"
+              style={{ color: "var(--color-text-secondary)" }}
+            >
+              Vehicle filter
+            </label>
+            <select
+              id="filter-vehicle"
+              value={filters.vehicle}
+              onChange={(e) =>
+                setFilters((prev) => ({
+                  ...prev,
+                  vehicle: e.target.value as SpotFilters["vehicle"],
+                }))
+              }
+              className="tap-target w-full rounded-xl border px-3 text-base font-medium"
+              style={{
+                backgroundColor: "var(--color-bg-page)",
+                borderColor: "var(--color-border-subtle)",
+                color: "var(--color-text-primary)",
+              }}
+            >
+              <option value="">All vehicles</option>
+              <option value="2W">2-Wheeler (2W)</option>
+              <option value="4W">4-Wheeler (4W)</option>
+            </select>
+          </div>
+
+          <div>
+            <label
+              htmlFor="filter-rules"
+              className="mb-1 block text-sm font-semibold"
+              style={{ color: "var(--color-text-secondary)" }}
+            >
+              Rules
+            </label>
+            <select
+              id="filter-rules"
+              value={filters.rules}
+              onChange={(e) =>
+                setFilters((prev) => ({
+                  ...prev,
+                  rules: e.target.value as RulesFilter,
+                }))
+              }
+              className="tap-target w-full rounded-xl border px-3 text-base font-medium"
+              style={{
+                backgroundColor: "var(--color-bg-page)",
+                borderColor: "var(--color-border-subtle)",
+                color: "var(--color-text-primary)",
+              }}
+            >
+              <option value="all">All rules</option>
+              <option value="free_only">Free only</option>
+              <option value="public_lane">Public lane</option>
+              <option value="free_and_public">Free + Public lane</option>
+            </select>
+          </div>
+        </div>
+
+        {/* Editable parsed / active filter chips */}
+        {hasActiveFilters && (
+          <div
+            aria-label="Active editable filter chips"
+            className="flex flex-wrap items-center gap-2 pt-1"
+          >
+            {parsedMode && (
+              <span
+                className="rounded-full px-2.5 py-1 text-xs font-bold"
+                style={{
+                  backgroundColor: "var(--color-demo-bg)",
+                  color: "var(--color-demo-text)",
+                }}
+              >
+                {parsedMode === "llm" ? "AI parsed" : "Keyword parsed"}
+              </span>
+            )}
+
+            {filters.vehicle && (
+              <button
+                type="button"
+                onClick={() =>
+                  setFilters((prev) => ({ ...prev, vehicle: "" }))
+                }
+                className="tap-target inline-flex items-center gap-1 rounded-full border px-3 text-sm font-bold"
+                style={{
+                  backgroundColor: "var(--color-bg-page)",
+                  borderColor: "var(--color-border-card)",
+                  color: "var(--color-text-primary)",
+                }}
+              >
+                <span>Vehicle: {filters.vehicle}</span>
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            )}
+
+            {effectiveMaxDistStr && (
+              <button
+                type="button"
+                onClick={() => {
+                  setCustomMaxDist(null);
+                  setFilters((prev) => ({ ...prev, maxDistance: "" }));
+                }}
+                className="tap-target inline-flex items-center gap-1 rounded-full border px-3 text-sm font-bold"
+                style={{
+                  backgroundColor: "var(--color-bg-page)",
+                  borderColor: "var(--color-border-card)",
+                  color: "var(--color-text-primary)",
+                }}
+              >
+                <span>Within {effectiveMaxDistStr} m</span>
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            )}
+
+            {filters.rules !== "all" && (
+              <button
+                type="button"
+                onClick={() =>
+                  setFilters((prev) => ({ ...prev, rules: "all" }))
+                }
+                className="tap-target inline-flex items-center gap-1 rounded-full border px-3 text-sm font-bold"
+                style={{
+                  backgroundColor: "var(--color-bg-page)",
+                  borderColor: "var(--color-border-card)",
+                  color: "var(--color-text-primary)",
+                }}
+              >
+                <span>
+                  {filters.rules === "free_only"
+                    ? "Free only"
+                    : filters.rules === "public_lane"
+                      ? "Public lane"
+                      : "Free + Public"}
+                </span>
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            )}
+
+            {stayMinutes && (
+              <button
+                type="button"
+                onClick={() => setStayMinutes(null)}
+                className="tap-target inline-flex items-center gap-1 rounded-full border px-3 text-sm font-bold"
+                style={{
+                  backgroundColor: "var(--color-bg-page)",
+                  borderColor: "var(--color-border-card)",
+                  color: "var(--color-text-primary)",
+                }}
+              >
+                <span>
+                  Stay: {stayMinutes >= 240 ? "4 h+" : `${stayMinutes} min`}
+                </span>
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            )}
+
+            {arrivalTime && (
+              <button
+                type="button"
+                onClick={() => setArrivalTime("")}
+                className="tap-target inline-flex items-center gap-1 rounded-full border px-3 text-sm font-bold"
+                style={{
+                  backgroundColor: "var(--color-bg-page)",
+                  borderColor: "var(--color-border-card)",
+                  color: "var(--color-text-primary)",
+                }}
+              >
+                <span>Arrive: {arrivalTime} IST</span>
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={clearFilters}
+              className="tap-target rounded-full px-3 text-sm font-bold underline"
+              style={{ color: "var(--color-text-secondary)" }}
+            >
+              Clear all
+            </button>
+          </div>
+        )}
 
         {locationNotice && (
           <div
@@ -548,7 +1031,7 @@ export function HomePage() {
           </div>
         )}
 
-        {/* Mobile-only Map / List toggle (Desktop 1440 shows List on left + Map on right) */}
+        {/* Mobile-only Map / List toggle */}
         <div
           role="group"
           aria-label="Switch between map and list view"
@@ -601,12 +1084,14 @@ export function HomePage() {
 
       {/* Main content: Desktop 1440 split view (List Left / Sticky Map Right) */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 lg:items-start">
-        {/* Left column: Recommendations + Side lanes list */}
         <div
           className={`lg:col-span-6 ${
             viewMode === "map" ? "hidden lg:block" : "block"
           }`}
         >
+          {/* Saved Trip View (destination + up to 3 preferred lanes) */}
+          <TripViewCard allSpots={spots} />
+
           <RecommendationsSection
             vehicle={selectedVehicle}
             recommendations={recommendations}
@@ -639,7 +1124,6 @@ export function HomePage() {
             </span>
           </div>
 
-          {/* Loading state */}
           {loadState === "loading" && (
             <section aria-label="Loading side lanes" className="space-y-3">
               <div
@@ -670,7 +1154,6 @@ export function HomePage() {
             </section>
           )}
 
-          {/* Error state */}
           {loadState === "error" && (
             <section
               role="alert"
@@ -712,7 +1195,6 @@ export function HomePage() {
             </section>
           )}
 
-          {/* Empty state */}
           {loadState === "ready" && spots.length === 0 && (
             <section
               aria-label="No matching side lanes"
@@ -738,7 +1220,7 @@ export function HomePage() {
                 style={{ color: "var(--color-text-secondary)" }}
               >
                 ParkEase Nagpur covers Dharampeth demo lanes. Try clearing your
-                search or filters.
+                search or stay-length filters.
               </p>
               {hasActiveFilters && (
                 <button
@@ -757,7 +1239,6 @@ export function HomePage() {
             </section>
           )}
 
-          {/* List cards */}
           {loadState === "ready" && spots.length > 0 && (
             <section aria-label="Side lane parking list" className="space-y-3">
               {spots.map((spot) => (
@@ -767,7 +1248,7 @@ export function HomePage() {
           )}
         </div>
 
-        {/* Right column: Interactive Leaflet Map (always visible on Desktop 1440, toggled on Mobile) */}
+        {/* Right column: Sticky Leaflet Map */}
         <div
           className={`lg:sticky lg:top-4 lg:col-span-6 ${
             viewMode === "map" ? "block" : "hidden lg:block"

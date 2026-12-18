@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   ArrowLeft,
@@ -7,8 +8,11 @@ import {
   Flag,
   Info,
   MapPin,
+  Navigation,
   ThumbsUp,
 } from "lucide-react";
+import { fetchReliefToday } from "../lib/api";
+import type { ReliefTodayResponse } from "../types/spot";
 import { DemoDataBadge } from "../components/DemoDataBanner";
 
 interface ImpactBarCard {
@@ -63,6 +67,16 @@ const THREE_IMPACT_CARDS: ImpactBarCard[] = [
 ];
 
 export function ImpactPage() {
+  const [relief, setRelief] = useState<ReliefTodayResponse | null>(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    fetchReliefToday(controller.signal)
+      .then((res) => setRelief(res))
+      .catch(() => {});
+    return () => controller.abort();
+  }, []);
+
   return (
     <main className="mx-auto max-w-4xl px-4 py-4">
       <nav aria-label="Breadcrumb" className="mb-4">
@@ -96,6 +110,42 @@ export function ImpactPage() {
             Dharampeth pilot would be evaluated—not measured field results.
           </p>
         </header>
+
+        {/* Relief counter (shown ONLY on the Impact page) */}
+        <section
+          aria-labelledby="relief-counter-heading"
+          className="rounded-2xl border-2 p-5"
+          style={{
+            backgroundColor: "var(--color-bg-surface)",
+            borderColor: "var(--color-header-bg)",
+          }}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2
+              id="relief-counter-heading"
+              className="m-0 inline-flex items-center gap-2 text-lg font-extrabold"
+            >
+              <Navigation
+                className="h-5 w-5 shrink-0"
+                style={{ color: "var(--color-accent)" }}
+                aria-hidden="true"
+              />
+              <span>Directions opened today (taps, not confirmed parkings)</span>
+            </h2>
+            <DemoDataBadge />
+          </div>
+          <p className="mt-3 mb-1 text-4xl font-extrabold">
+            {relief ? relief.directions_opened_today : "—"}
+          </p>
+          <p
+            className="m-0 text-sm"
+            style={{ color: "var(--color-text-secondary)" }}
+          >
+            Counts anonymous taps on &ldquo;Open walking directions&rdquo;
+            {relief ? ` on ${relief.date_ist} (Nagpur IST)` : ""}. This measures
+            interest only—not confirmed parkings.
+          </p>
+        </section>
 
         {/* Prominent honesty notice */}
         <aside

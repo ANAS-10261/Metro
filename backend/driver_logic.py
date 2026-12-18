@@ -250,3 +250,197 @@ def compute_confidence(
         "drivers_today": drivers_today,
         "days_since_check": days_since_check,
     }
+
+
+# ---------------------------------------------------------------------------
+# Freshness tiers
+# ---------------------------------------------------------------------------
+def compute_freshness_tier(
+    last_checked_at: datetime,
+    source: str,
+    now_utc: datetime,
+) -> dict[str, str]:
+    """
+    Compute freshness tier from last_checked_at and source:
+    - <= 7 days AND source indicates a team field check -> "Field-checked this week"
+    - <= 30 days -> "Checked this month"
+    - > 30 days  -> "Older, re-check needed"
+    """
+    age_days = max(0.0, (now_utc - last_checked_at).total_seconds() / 86400.0)
+    is_field_check = "field check" in (source or "").lower()
+
+    if age_days <= 7.0 and is_field_check:
+        return {
+            "freshness_tier": "field_checked_this_week",
+            "freshness_label": "Field-checked this week",
+        }
+    if age_days <= 30.0:
+        return {
+            "freshness_tier": "checked_this_month",
+            "freshness_label": "Checked this month",
+        }
+    return {
+        "freshness_tier": "older_recheck_needed",
+        "freshness_label": "Older, re-check needed",
+    }
+
+
+# ---------------------------------------------------------------------------
+# Peak reported pattern
+# ---------------------------------------------------------------------------
+PEAK_MIN_REPORTS = 5
+
+
+def _format_hour_12(hour_24: int) -> str:
+    h = hour_24 % 24
+    if h == 0:
+        return "12 am"
+    if h < 12:
+        return f"{h} am"
+    if h == 12:
+        return "12 pm"
+    return f"{h - 12} pm"
+
+
+def compute_peak_pattern(
+    report_timestamps: Iterable[datetime],
+    min_reports: int = PEAK_MIN_REPORTS,
+) -> dict[str, Any]:
+    """
+    Find the 3-hour local Nagpur (IST) window with the highest report cluster.
+    Only shows a pattern when at least min_reports (5) reports exist.
+    """
+    stamps = list(report_timestamps)
+    total = len(stamps)
+    if total < min_reports:
+        return {
+            "peak_pattern_count": total,
+            "peak_pattern_label": "Not enough reports yet",
+        }
+
+    hour_counts = [0] * 24
+    for ts in stamps:
+        local_hour = ts.astimezone(IST).hour
+        hour_counts[local_hour] += 1
+
+    best_start = 0
+    best_sum = -1
+    for start_hour in range(24):
+        window_sum = (
+            hour_counts[start_hour]
+            + hour_counts[(start_hour + 1) % 24]
+            + hour_counts[(start_hour + 2) % 24]
+        )
+        if window_sum > best_sum:
+            best_sum = window_sum
+            best_start = start_hour
+
+    start_label = _format_hour_12(best_start)
+    end_label = _format_hour_12((best_start + 3) % 24)
+    return {
+        "peak_pattern_count": total,
+        "peak_pattern_label": (
+            f"Reports cluster around {start_label} to {end_label} "
+            f"(based on {total} reports)"
+        ),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Plan-ahead stay filtering, tag labels, notice windows & Scout badges
+# ---------------------------------------------------------------------------
+ALLOWED_TAGS: dict[str, str] = {
+    "guard_present": "Guard present",
+    "well_lit": "Well lit",
+    "narrow_lane": "Narrow lane",
+    "shaded": "Shaded",
+    "near_clinic_or_atm": "Near clinic or ATM",
+}
+
+
+def allows_stay_length(
+    max_stay_minutes: int | None,
+    requested_stay_minutes: int | None,
+) -> bool:
+    """Exclude lanes whose posted time limit is shorter than the requested stay."""
+    if requested_stay_minutes is None:
+        return True
+    if max_stay_minutes is None:
+        return True
+    return max_stay_minutes >= requested_stay_minutes
+
+
+def active_notices_for_spot(
+    notices: Iterable[Mapping[str, Any]],
+    spot_id: int,
+    at_utc: datetime,
+) -> list[dict[str, Any]]:
+    """
+    Return notices active at `at_utc` (starts_at <= at_utc <= ends_at) that
+    apply to `spot_id` (empty affected_spot_ids means all Dharampeth lanes).
+    """
+    matched: list[dict[str, Any]] = []
+    for n in notices:
+        starts = (
+            n["starts_at"]
+            if isinstance(n["starts_at"], datetime)
+            else parse_utc_iso(str(n["starts_at"]))
+        )
+        ends = (
+            n["ends_at"]
+            if isinstance(n["ends_at"], datetime)
+            else parse_utc_iso(str(n["ends_at"]))
+        )
+        if not (starts <= at_utc <= ends):
+            continue
+        affected = n.get("affected_spot_ids") or []
+        if len(affected) == 0 or spot_id in affected:
+            matched.append(
+                {
+                    "id": int(n["id"]),
+                    "title": str(n["title"]),
+                    "body": str(n["body"]),
+                    "starts_at": to_utc_iso(starts),
+                    "ends_at": to_utc_iso(ends),
+                }
+            )
+    return matched
+
+
+def format_tag_attribution(source: str, created_at: datetime, now_utc: datetime) -> str:
+    """Format e.g. 'Reported by field check, 3 days ago'."""
+    diff_sec = max(0, int((now_utc - created_at).total_seconds()))
+    diff_min = diff_sec // 60
+    if diff_min < 60:
+        age = "just now" if diff_min < 1 else f"{diff_min} min ago"
+    else:
+        diff_hr = diff_min // 60
+        if diff_hr < 24:
+            age = "1 hr ago" if diff_hr == 1 else f"{diff_hr} hr ago"
+        else:
+            diff_days = diff_hr // 24
+            age = "1 day ago" if diff_days == 1 else f"{diff_days} days ago"
+    clean_source = (source or "field check").strip().lower()
+    if "field" in clean_source:
+        src_label = "field check"
+    elif "local" in clean_source:
+        src_label = "local contact"
+    else:
+        src_label = "community report"
+    return f"Reported by {src_label}, {age}"
+
+
+def compute_scout_badge(approved_suggestions_count: int) -> dict[str, Any] | None:
+    """Private per-device Lane Scout badge (no names, no public leaderboard)."""
+    if approved_suggestions_count <= 0:
+        return None
+    if approved_suggestions_count >= 5:
+        tier = "Dharampeth Pathfinder"
+    elif approved_suggestions_count >= 3:
+        tier = "Senior Lane Scout"
+    else:
+        tier = "Lane Scout"
+    return {
+        "title": tier,
+        "approved_suggestions": approved_suggestions_count,
+    }

@@ -3,10 +3,12 @@ import { Link } from "react-router-dom";
 import {
   AlertCircle,
   ArrowLeft,
+  Award,
   CheckCircle2,
   Clock,
   FileText,
   Loader2,
+  PlusCircle,
   Search,
   ShieldCheck,
   XCircle,
@@ -14,7 +16,12 @@ import {
 import { fetchMyReports } from "../lib/api";
 import { getAnonymousDeviceId } from "../lib/deviceId";
 import { formatAbsoluteTime, formatRelativeTime } from "../lib/format";
-import type { MyReportItem, ReviewStatus } from "../types/spot";
+import type {
+  MyReportItem,
+  MySuggestionItem,
+  ReviewStatus,
+  ScoutBadge,
+} from "../types/spot";
 import { DemoDataBadge } from "../components/DemoDataBanner";
 
 function ReviewStatusBadge({
@@ -70,6 +77,8 @@ function ReviewStatusBadge({
 
 export function MyReportsPage() {
   const [reports, setReports] = useState<MyReportItem[]>([]);
+  const [suggestions, setSuggestions] = useState<MySuggestionItem[]>([]);
+  const [scoutBadge, setScoutBadge] = useState<ScoutBadge | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string>("");
 
@@ -82,6 +91,8 @@ export function MyReportsPage() {
     fetchMyReports(deviceId, controller.signal)
       .then((res) => {
         setReports(res.reports);
+        setSuggestions(res.suggestions ?? []);
+        setScoutBadge(res.scout_badge ?? null);
         setLoading(false);
       })
       .catch((err: unknown) => {
@@ -132,6 +143,43 @@ export function MyReportsPage() {
         </div>
         <DemoDataBadge />
       </header>
+
+      {/* Private Lane Scout badge (anonymous per device — no names, no public leaderboard) */}
+      {!loading && scoutBadge && (
+        <section
+          aria-label="Lane Scout badge"
+          className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border-2 p-4"
+          style={{
+            backgroundColor: "var(--color-status-open-bg)",
+            borderColor: "var(--color-header-bg)",
+            color: "var(--color-status-open-text)",
+          }}
+        >
+          <div className="flex items-center gap-3">
+            <span
+              className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl"
+              style={{
+                backgroundColor: "var(--color-header-bg)",
+                color: "var(--color-demo-bg)",
+              }}
+              aria-hidden="true"
+            >
+              <Award className="h-6 w-6" />
+            </span>
+            <div>
+              <p className="m-0 text-lg font-extrabold">{scoutBadge.title}</p>
+              <p className="m-0 text-sm font-semibold">
+                {scoutBadge.approved_suggestions} approved lane{" "}
+                {scoutBadge.approved_suggestions === 1
+                  ? "suggestion"
+                  : "suggestions"}{" "}
+                from this device · Private only (no names or public leaderboard)
+              </p>
+            </div>
+          </div>
+          <DemoDataBadge />
+        </section>
+      )}
 
       {/* No personal data notice */}
       <aside
@@ -263,6 +311,48 @@ export function MyReportsPage() {
             </li>
           ))}
         </ul>
+      )}
+      {!loading && !error && suggestions.length > 0 && (
+        <section aria-labelledby="my-suggestions-heading" className="mt-6">
+          <h2
+            id="my-suggestions-heading"
+            className="mt-0 mb-3 flex items-center gap-2 text-xl font-bold"
+          >
+            <PlusCircle
+              className="h-5 w-5 shrink-0"
+              style={{ color: "var(--color-accent)" }}
+              aria-hidden="true"
+            />
+            <span>My lane suggestions ({suggestions.length})</span>
+          </h2>
+          <ul className="m-0 list-none space-y-2 p-0">
+            {suggestions.map((sug) => (
+              <li
+                key={sug.id}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border p-4"
+                style={{
+                  backgroundColor: "var(--color-bg-surface)",
+                  borderColor: "var(--color-border-subtle)",
+                }}
+              >
+                <div>
+                  <p className="m-0 font-bold">{sug.landmark}</p>
+                  <p
+                    className="m-0 text-sm"
+                    style={{ color: "var(--color-text-secondary)" }}
+                  >
+                    {sug.vehicle_type} · Sent{" "}
+                    {formatRelativeTime(sug.created_at)}
+                  </p>
+                </div>
+                <ReviewStatusBadge
+                  status={sug.review_status}
+                  label={sug.review_status_label}
+                />
+              </li>
+            ))}
+          </ul>
+        </section>
       )}
     </main>
   );

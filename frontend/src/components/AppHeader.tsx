@@ -38,6 +38,7 @@ export function AppHeader() {
 
   return (
     <header
+      className="print:hidden"
       style={{
         backgroundColor: "var(--color-header-bg)",
         color: "var(--color-header-text)",

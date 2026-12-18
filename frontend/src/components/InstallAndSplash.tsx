@@ -162,7 +162,7 @@ export function InstallPromptBanner() {
   return (
     <aside
       aria-label="Add to home screen prompt"
-      className="mx-auto mt-4 max-w-6xl px-4"
+      className="print:hidden mx-auto mt-4 max-w-6xl px-4"
     >
       <div
         className="flex flex-col gap-3 rounded-2xl border p-4 sm:flex-row sm:items-center sm:justify-between"

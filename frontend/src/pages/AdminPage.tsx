@@ -1,67 +1,108 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import {
   AlertCircle,
   AlertTriangle,
-  ArrowLeft,
   Car,
   Check,
   CheckCircle2,
   Clock,
+  FileText,
   Flag,
   Loader2,
   MapPin,
+  Megaphone,
+  PlusCircle,
   RotateCcw,
   Shield,
+  Trash2,
   X,
   XCircle,
 } from "lucide-react";
 import {
+  AdminAuthError,
+  createAdminNotice,
+  deleteAdminNotice,
+  fetchAdminAuditLog,
+  fetchAdminNotices,
   fetchAdminReports,
   fetchAdminStats,
+  fetchAdminSuggestions,
   reviewAdminReport,
+  reviewAdminSuggestion,
 } from "../lib/api";
 import { formatAbsoluteTime, formatRelativeTime } from "../lib/format";
-import type { AdminReport, AdminStatsResponse } from "../types/spot";
+import type {
+  AdminNotice,
+  AdminReport,
+  AdminStatsResponse,
+  AdminSuggestion,
+  AuditLogEntry,
+} from "../types/spot";
+import { AdminTokenGate } from "../components/AdminTokenGate";
 import { DemoDataBadge } from "../components/DemoDataBanner";
 import { StatusBadge } from "../components/StatusBadge";
+import { useAdminToken } from "../context/AdminTokenContext";
 import { useFeedback } from "../context/FeedbackContext";
 
 type LoadState = "loading" | "ready" | "error";
 
-export function AdminPage() {
+function AdminQueueContent({ adminToken }: { adminToken: string }) {
+  const { clearToken } = useAdminToken();
   const { showToast } = useFeedback();
   const [loadState, setLoadState] = useState<LoadState>("loading");
   const [reports, setReports] = useState<AdminReport[]>([]);
   const [stats, setStats] = useState<AdminStatsResponse | null>(null);
+  const [auditEntries, setAuditEntries] = useState<AuditLogEntry[]>([]);
+  const [notices, setNotices] = useState<AdminNotice[]>([]);
+  const [suggestions, setSuggestions] = useState<AdminSuggestion[]>([]);
+  const [noticeTitle, setNoticeTitle] = useState("");
+  const [noticeBody, setNoticeBody] = useState("");
+  const [noticeSpotIds, setNoticeSpotIds] = useState("");
+  const [noticeHours, setNoticeHours] = useState("24");
+  const [postingNotice, setPostingNotice] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string>("");
   const [busyReportId, setBusyReportId] = useState<number | null>(null);
   const [actionFeedback, setActionFeedback] = useState<string>("");
   const [actionError, setActionError] = useState<string>("");
 
-  const loadAdminData = useCallback(async (signal?: AbortSignal) => {
-    setLoadState("loading");
-    setErrorMessage("");
-    try {
-      const [reportsRes, statsRes] = await Promise.all([
-        fetchAdminReports(signal),
-        fetchAdminStats(signal),
-      ]);
-      setReports(reportsRes.reports);
-      setStats(statsRes);
-      setLoadState("ready");
-    } catch (err: unknown) {
-      if (err instanceof DOMException && err.name === "AbortError") {
-        return;
+  const loadAdminData = useCallback(
+    async (signal?: AbortSignal) => {
+      setLoadState("loading");
+      setErrorMessage("");
+      try {
+        const [reportsRes, statsRes, auditRes, noticesRes, sugRes] =
+          await Promise.all([
+            fetchAdminReports(adminToken, signal),
+            fetchAdminStats(adminToken, signal),
+            fetchAdminAuditLog(adminToken, signal),
+            fetchAdminNotices(adminToken, signal),
+            fetchAdminSuggestions(adminToken, signal),
+          ]);
+        setReports(reportsRes.reports);
+        setStats(statsRes);
+        setAuditEntries(auditRes.entries);
+        setNotices(noticesRes.notices);
+        setSuggestions(sugRes.suggestions);
+        setLoadState("ready");
+      } catch (err: unknown) {
+        if (err instanceof DOMException && err.name === "AbortError") {
+          return;
+        }
+        if (err instanceof AdminAuthError) {
+          clearToken();
+          return;
+        }
+        setErrorMessage(
+          err instanceof Error
+            ? err.message
+            : "Could not load Demo admin workspace."
+        );
+        setLoadState("error");
       }
-      setErrorMessage(
-        err instanceof Error
-          ? err.message
-          : "Could not load Demo admin workspace."
-      );
-      setLoadState("error");
-    }
-  }, []);
+    },
+    [adminToken, clearToken]
+  );
 
   useEffect(() => {
     const controller = new AbortController();
@@ -75,20 +116,26 @@ export function AdminPage() {
     setActionError("");
 
     try {
-      const result = await reviewAdminReport(reportId, action);
+      const result = await reviewAdminReport(adminToken, reportId, action);
       setActionFeedback(result.message);
       showToast({
         variant: "success",
         title: action === "approve" ? "Report approved" : "Report rejected",
         message: result.message,
       });
-      const [reportsRes, statsRes] = await Promise.all([
-        fetchAdminReports(),
-        fetchAdminStats(),
+      const [reportsRes, statsRes, auditRes] = await Promise.all([
+        fetchAdminReports(adminToken),
+        fetchAdminStats(adminToken),
+        fetchAdminAuditLog(adminToken),
       ]);
       setReports(reportsRes.reports);
       setStats(statsRes);
+      setAuditEntries(auditRes.entries);
     } catch (err: unknown) {
+      if (err instanceof AdminAuthError) {
+        clearToken();
+        return;
+      }
       setActionError(
         err instanceof Error
           ? err.message
@@ -99,60 +146,102 @@ export function AdminPage() {
     }
   }
 
+  async function handlePostNotice(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!noticeTitle.trim() || !noticeBody.trim()) return;
+    setPostingNotice(true);
+    setActionError("");
+    try {
+      const now = new Date();
+      const hours = Math.max(1, Number(noticeHours) || 24);
+      const ends = new Date(now.getTime() + hours * 3600_000);
+      const parsedIds = noticeSpotIds
+        .split(",")
+        .map((v) => Number(v.trim()))
+        .filter((n) => Number.isInteger(n) && n > 0);
+      const res = await createAdminNotice(adminToken, {
+        title: noticeTitle.trim(),
+        body: noticeBody.trim(),
+        affected_spot_ids: parsedIds,
+        starts_at: now.toISOString(),
+        ends_at: ends.toISOString(),
+      });
+      setNoticeTitle("");
+      setNoticeBody("");
+      setNoticeSpotIds("");
+      showToast({ variant: "success", title: "Notice posted", message: res.message });
+      const [noticesRes, auditRes] = await Promise.all([
+        fetchAdminNotices(adminToken),
+        fetchAdminAuditLog(adminToken),
+      ]);
+      setNotices(noticesRes.notices);
+      setAuditEntries(auditRes.entries);
+    } catch (err: unknown) {
+      if (err instanceof AdminAuthError) {
+        clearToken();
+        return;
+      }
+      setActionError(err instanceof Error ? err.message : "Could not post notice.");
+    } finally {
+      setPostingNotice(false);
+    }
+  }
+
+  async function handleDeleteNotice(noticeId: number) {
+    try {
+      await deleteAdminNotice(adminToken, noticeId);
+      const [noticesRes, auditRes] = await Promise.all([
+        fetchAdminNotices(adminToken),
+        fetchAdminAuditLog(adminToken),
+      ]);
+      setNotices(noticesRes.notices);
+      setAuditEntries(auditRes.entries);
+      showToast({ variant: "success", title: "Notice removed" });
+    } catch (err: unknown) {
+      if (err instanceof AdminAuthError) clearToken();
+    }
+  }
+
+  async function handleReviewSuggestion(id: number, action: "approve" | "reject") {
+    try {
+      const res = await reviewAdminSuggestion(adminToken, id, action);
+      showToast({ variant: "success", title: res.message });
+      const [sugRes, auditRes] = await Promise.all([
+        fetchAdminSuggestions(adminToken),
+        fetchAdminAuditLog(adminToken),
+      ]);
+      setSuggestions(sugRes.suggestions);
+      setAuditEntries(auditRes.entries);
+    } catch (err: unknown) {
+      if (err instanceof AdminAuthError) clearToken();
+    }
+  }
+
   const pendingReports = reports.filter((r) => r.review_status === "pending");
   const reviewedReports = reports.filter((r) => r.review_status !== "pending");
 
   return (
-    <main className="mx-auto max-w-5xl px-4 py-4">
-      <nav aria-label="Breadcrumb" className="mb-4 flex flex-wrap items-center justify-between gap-2">
-        <Link
-          to="/explore"
-          className="tap-target inline-flex items-center gap-2 rounded-xl border px-4 text-base font-bold no-underline"
-          style={{
-            backgroundColor: "var(--color-bg-surface)",
-            borderColor: "var(--color-border-subtle)",
-            color: "var(--color-text-primary)",
-          }}
-        >
-          <ArrowLeft className="h-5 w-5 shrink-0" aria-hidden="true" />
-          <span>Back to side lanes</span>
-        </Link>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <span
-            className="inline-flex items-center gap-1 rounded-full px-3 py-1 text-sm font-bold"
-            style={{
-              backgroundColor: "var(--color-header-bg)",
-              color: "var(--color-header-text)",
-            }}
-          >
-            <Shield className="h-4 w-4 shrink-0" aria-hidden="true" />
-            <span>Demo admin</span>
-          </span>
-          <span
-            className="rounded-full px-3 py-1 text-sm font-semibold"
-            style={{
-              backgroundColor: "var(--color-bg-surface-muted)",
-              color: "var(--color-text-primary)",
-            }}
-          >
-            Dharampeth only
-          </span>
-        </div>
-      </nav>
-
+    <main className="mx-auto max-w-6xl px-4 py-6">
       {/* Header */}
-      <header className="mb-6">
-        <h1 className="m-0 text-2xl font-bold sm:text-3xl">
-          Demo admin — Report review queue
-        </h1>
-        <p
-          className="mt-1 mb-0 text-base"
-          style={{ color: "var(--color-text-secondary)" }}
-        >
-          No login required for this hackathon prototype. Review anonymous
-          driver reports before updating Dharampeth demo listings.
-        </p>
+      <header className="mb-6 flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <h1 className="m-0 flex items-center gap-2 text-2xl font-extrabold sm:text-3xl">
+            <Shield
+              className="h-6 w-6 shrink-0"
+              style={{ color: "var(--color-accent)" }}
+              aria-hidden="true"
+            />
+            <span>Demo admin — Report review queue &amp; audit log</span>
+          </h1>
+          <p
+            className="mt-1 mb-0 text-base"
+            style={{ color: "var(--color-text-secondary)" }}
+          >
+            Protected by admin token. Every approval, rejection, and field check
+            is recorded in the audit log below.
+          </p>
+        </div>
+        <DemoDataBadge />
       </header>
 
       {loadState === "loading" && (
@@ -176,7 +265,7 @@ export function AdminPage() {
             className="m-0 text-base"
             style={{ color: "var(--color-text-secondary)" }}
           >
-            Fetching pilot stats and pending reports...
+            Fetching pilot stats, pending reports, and audit log...
           </p>
         </section>
       )}
@@ -237,7 +326,7 @@ export function AdminPage() {
                     style={{ color: "var(--color-text-secondary)" }}
                   >
                     <MapPin className="h-4 w-4 shrink-0" aria-hidden="true" />
-                    <span>Demo spots</span>
+                    <span>Spots</span>
                   </span>
                   <DemoDataBadge />
                 </div>
@@ -248,7 +337,7 @@ export function AdminPage() {
                   className="m-0 text-sm"
                   style={{ color: "var(--color-text-secondary)" }}
                 >
-                  Seeded Dharampeth lanes
+                  Dharampeth pilot lanes
                 </p>
               </article>
 
@@ -493,6 +582,14 @@ export function AdminPage() {
                             Reported change:{" "}
                             <strong>{report.type_label}</strong>
                           </p>
+                          {report.note && (
+                            <p
+                              className="m-0 text-sm italic"
+                              style={{ color: "var(--color-text-secondary)" }}
+                            >
+                              Note: &ldquo;{report.note}&rdquo;
+                            </p>
+                          )}
 
                           <p
                             className="m-0 text-sm"
@@ -634,8 +731,353 @@ export function AdminPage() {
               </ul>
             </section>
           )}
+
+          {/* Notice Board Manager */}
+          <section
+            aria-labelledby="notice-board-heading"
+            className="rounded-2xl border p-4 sm:p-6"
+            style={{
+              backgroundColor: "var(--color-bg-surface)",
+              borderColor: "var(--color-border-card)",
+            }}
+          >
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <h2
+                id="notice-board-heading"
+                className="m-0 inline-flex items-center gap-2 text-xl font-bold"
+              >
+                <Megaphone
+                  className="h-5 w-5 shrink-0"
+                  style={{ color: "var(--color-accent)" }}
+                  aria-hidden="true"
+                />
+                <span>Notice board ({notices.length})</span>
+              </h2>
+              <DemoDataBadge />
+            </div>
+
+            <form
+              onSubmit={(e) => void handlePostNotice(e)}
+              className="mb-4 grid grid-cols-1 gap-3 rounded-xl border p-4 sm:grid-cols-2"
+              style={{
+                backgroundColor: "var(--color-bg-page)",
+                borderColor: "var(--color-border-subtle)",
+              }}
+            >
+              <div>
+                <label htmlFor="notice-title" className="mb-1 block text-sm font-bold">
+                  Notice title *
+                </label>
+                <input
+                  id="notice-title"
+                  type="text"
+                  required
+                  value={noticeTitle}
+                  onChange={(e) => setNoticeTitle(e.target.value)}
+                  placeholder="e.g., Street work near WHC Road"
+                  className="tap-target w-full rounded-xl border px-3 text-base"
+                  style={{
+                    backgroundColor: "var(--color-bg-surface)",
+                    borderColor: "var(--color-border-subtle)",
+                    color: "var(--color-text-primary)",
+                  }}
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label htmlFor="notice-spots" className="mb-1 block text-sm font-bold">
+                    Spot IDs (blank = all)
+                  </label>
+                  <input
+                    id="notice-spots"
+                    type="text"
+                    value={noticeSpotIds}
+                    onChange={(e) => setNoticeSpotIds(e.target.value)}
+                    placeholder="e.g. 1, 2"
+                    className="tap-target w-full rounded-xl border px-3 text-base"
+                    style={{
+                      backgroundColor: "var(--color-bg-surface)",
+                      borderColor: "var(--color-border-subtle)",
+                      color: "var(--color-text-primary)",
+                    }}
+                  />
+                </div>
+                <div>
+                  <label htmlFor="notice-hours" className="mb-1 block text-sm font-bold">
+                    Show for (hours)
+                  </label>
+                  <input
+                    id="notice-hours"
+                    type="number"
+                    min="1"
+                    max="168"
+                    value={noticeHours}
+                    onChange={(e) => setNoticeHours(e.target.value)}
+                    className="tap-target w-full rounded-xl border px-3 text-base"
+                    style={{
+                      backgroundColor: "var(--color-bg-surface)",
+                      borderColor: "var(--color-border-subtle)",
+                      color: "var(--color-text-primary)",
+                    }}
+                  />
+                </div>
+              </div>
+
+              <div className="sm:col-span-2">
+                <label htmlFor="notice-body" className="mb-1 block text-sm font-bold">
+                  Message *
+                </label>
+                <input
+                  id="notice-body"
+                  type="text"
+                  required
+                  value={noticeBody}
+                  onChange={(e) => setNoticeBody(e.target.value)}
+                  placeholder="Short driver-facing notice shown during the active window"
+                  className="tap-target w-full rounded-xl border px-3 text-base"
+                  style={{
+                    backgroundColor: "var(--color-bg-surface)",
+                    borderColor: "var(--color-border-subtle)",
+                    color: "var(--color-text-primary)",
+                  }}
+                />
+              </div>
+
+              <div className="sm:col-span-2">
+                <button
+                  type="submit"
+                  disabled={postingNotice}
+                  className="tap-target inline-flex items-center gap-2 rounded-xl px-5 text-sm font-extrabold"
+                  style={{
+                    backgroundColor: "var(--color-accent)",
+                    color: "var(--color-accent-text)",
+                  }}
+                >
+                  <Megaphone className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span>Post notice</span>
+                </button>
+              </div>
+            </form>
+
+            {notices.length > 0 && (
+              <ul className="m-0 list-none space-y-2 p-0">
+                {notices.map((n) => (
+                  <li
+                    key={n.id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl border px-4 py-3 text-sm"
+                    style={{
+                      backgroundColor: "var(--color-bg-page)",
+                      borderColor: "var(--color-border-subtle)",
+                    }}
+                  >
+                    <div className="min-w-0 flex-1">
+                      <strong>{n.title}</strong>{" "}
+                      <span
+                        className="rounded-full px-2 py-0.5 text-xs font-bold"
+                        style={{
+                          backgroundColor: n.is_active_now
+                            ? "var(--color-status-open-bg)"
+                            : "var(--color-status-unknown-bg)",
+                          color: n.is_active_now
+                            ? "var(--color-status-open-text)"
+                            : "var(--color-status-unknown-text)",
+                        }}
+                      >
+                        {n.is_active_now ? "Active now" : "Inactive"}
+                      </span>
+                      <p className="m-0">{n.body}</p>
+                      <p
+                        className="m-0 text-xs"
+                        style={{ color: "var(--color-text-secondary)" }}
+                      >
+                        Lanes:{" "}
+                        {n.affected_spot_ids.length > 0
+                          ? n.affected_spot_ids.map((i) => `#${i}`).join(", ")
+                          : "All Dharampeth lanes"}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void handleDeleteNotice(n.id)}
+                      aria-label={`Delete notice ${n.title}`}
+                      className="tap-target inline-flex items-center gap-1 rounded-xl border px-3 text-xs font-bold"
+                      style={{
+                        backgroundColor: "var(--color-bg-surface)",
+                        borderColor: "var(--color-border-subtle)",
+                      }}
+                    >
+                      <Trash2 className="h-4 w-4" aria-hidden="true" />
+                      <span>Delete</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+
+          {/* Lane Suggestions Review (awards anonymous Lane Scout badge) */}
+          {suggestions.length > 0 && (
+            <section
+              aria-labelledby="suggestions-heading"
+              className="rounded-2xl border p-4 sm:p-6"
+              style={{
+                backgroundColor: "var(--color-bg-surface)",
+                borderColor: "var(--color-border-subtle)",
+              }}
+            >
+              <h2
+                id="suggestions-heading"
+                className="mt-0 mb-3 inline-flex items-center gap-2 text-xl font-bold"
+              >
+                <PlusCircle
+                  className="h-5 w-5 shrink-0"
+                  style={{ color: "var(--color-accent)" }}
+                  aria-hidden="true"
+                />
+                <span>Lane suggestions ({suggestions.length})</span>
+              </h2>
+              <ul className="m-0 list-none space-y-2 p-0">
+                {suggestions.map((sug) => (
+                  <li
+                    key={sug.id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl border px-4 py-3 text-sm"
+                    style={{
+                      backgroundColor: "var(--color-bg-page)",
+                      borderColor: "var(--color-border-subtle)",
+                    }}
+                  >
+                    <div>
+                      <strong>{sug.landmark}</strong> ({sug.vehicle_type}) ·{" "}
+                      <span>{sug.review_status}</span>
+                      {sug.rules && <p className="m-0">{sug.rules}</p>}
+                    </div>
+                    {sug.review_status === "pending" && (
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleReviewSuggestion(sug.id, "approve")
+                          }
+                          className="tap-target rounded-xl px-4 text-xs font-extrabold"
+                          style={{
+                            backgroundColor: "var(--color-accent)",
+                            color: "var(--color-accent-text)",
+                          }}
+                        >
+                          Approve
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleReviewSuggestion(sug.id, "reject")
+                          }
+                          className="tap-target rounded-xl border px-4 text-xs font-bold"
+                          style={{
+                            backgroundColor: "var(--color-bg-surface)",
+                            borderColor: "var(--color-border-card)",
+                          }}
+                        >
+                          Reject
+                        </button>
+                      </div>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+
+          {/* Audit log */}
+          <section
+            aria-labelledby="audit-log-heading"
+            className="rounded-2xl border p-4 sm:p-6"
+            style={{
+              backgroundColor: "var(--color-bg-surface)",
+              borderColor: "var(--color-border-card)",
+            }}
+          >
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <h2
+                id="audit-log-heading"
+                className="m-0 inline-flex items-center gap-2 text-xl font-bold"
+              >
+                <FileText
+                  className="h-5 w-5 shrink-0"
+                  style={{ color: "var(--color-accent)" }}
+                  aria-hidden="true"
+                />
+                <span>Audit log ({auditEntries.length})</span>
+              </h2>
+              <DemoDataBadge />
+            </div>
+
+            {auditEntries.length === 0 ? (
+              <p
+                className="m-0 text-base"
+                style={{ color: "var(--color-text-secondary)" }}
+              >
+                No admin actions recorded yet. Approve/reject a report or save a
+                field check to see audit entries here.
+              </p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[540px] border-collapse text-left text-sm">
+                  <thead>
+                    <tr
+                      className="border-b"
+                      style={{ borderColor: "var(--color-border-subtle)" }}
+                    >
+                      <th scope="col" className="py-2 pr-4 font-bold">
+                        Action
+                      </th>
+                      <th scope="col" className="py-2 pr-4 font-bold">
+                        Target
+                      </th>
+                      <th scope="col" className="py-2 pr-4 font-bold">
+                        Details
+                      </th>
+                      <th scope="col" className="py-2 font-bold">
+                        Timestamp
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody
+                    className="divide-y"
+                    style={{ borderColor: "var(--color-border-subtle)" }}
+                  >
+                    {auditEntries.map((entry) => (
+                      <tr key={entry.id}>
+                        <td className="py-2.5 pr-4 font-bold">
+                          {entry.action}
+                        </td>
+                        <td className="py-2.5 pr-4">{entry.target}</td>
+                        <td
+                          className="py-2.5 pr-4"
+                          style={{ color: "var(--color-text-secondary)" }}
+                        >
+                          {entry.details || "—"}
+                        </td>
+                        <td className="py-2.5 whitespace-nowrap">
+                          {formatAbsoluteTime(entry.created_at)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
         </div>
       )}
     </main>
+  );
+}
+
+export function AdminPage() {
+  return (
+    <AdminTokenGate>
+      {(token) => <AdminQueueContent adminToken={token} />}
+    </AdminTokenGate>
   );
 }

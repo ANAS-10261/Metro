@@ -38,7 +38,15 @@ CREATE TABLE IF NOT EXISTS parking_spot (
     source TEXT NOT NULL,
     last_checked_at TEXT NOT NULL,
     is_demo INTEGER NOT NULL DEFAULT 1 CHECK (is_demo IN (0, 1)),
-    needs_manual_check INTEGER NOT NULL DEFAULT 0 CHECK (needs_manual_check IN (0, 1))
+    needs_manual_check INTEGER NOT NULL DEFAULT 0 CHECK (needs_manual_check IN (0, 1)),
+    photo_url TEXT,
+    checker_initials TEXT,
+    access_confirmed INTEGER NOT NULL DEFAULT 0 CHECK (access_confirmed IN (0, 1)),
+    rules_read_on_site INTEGER NOT NULL DEFAULT 0 CHECK (rules_read_on_site IN (0, 1)),
+    max_stay_minutes INTEGER,
+    entry_hint TEXT,
+    entry_photo_url TEXT,
+    partner_token TEXT
 );
 
 CREATE TABLE IF NOT EXISTS report (
@@ -50,7 +58,8 @@ CREATE TABLE IF NOT EXISTS report (
             'access_blocked',
             'rule_changed',
             'details_incorrect',
-            'open'
+            'open',
+            'add_tag'
         )
     ),
     device_id TEXT NOT NULL,
@@ -58,6 +67,8 @@ CREATE TABLE IF NOT EXISTS report (
     review_status TEXT NOT NULL DEFAULT 'pending' CHECK (
         review_status IN ('pending', 'approved', 'rejected')
     ),
+    proposed_tag TEXT,
+    note TEXT,
     FOREIGN KEY (spot_id) REFERENCES parking_spot(id)
 );
 
@@ -105,6 +116,84 @@ CREATE TABLE IF NOT EXISTS outcome (
     created_at TEXT NOT NULL,
     FOREIGN KEY (spot_id) REFERENCES parking_spot(id)
 );
+
+-- Anonymous demand search log: rounded to 3 decimals (~110 m), no device_id or personal info
+CREATE TABLE IF NOT EXISTS search_event (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    query TEXT NOT NULL DEFAULT '',
+    result_count INTEGER NOT NULL,
+    lat_rounded REAL NOT NULL,
+    lng_rounded REAL NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+-- Admin audit trail for approvals, rejections, and field-check edits
+CREATE TABLE IF NOT EXISTS audit_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    action TEXT NOT NULL,
+    target TEXT NOT NULL,
+    details TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+
+-- Shared anonymous occupancy records so everyone sees when a spot is occupied
+CREATE TABLE IF NOT EXISTS active_parking (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    spot_id INTEGER NOT NULL,
+    device_id TEXT NOT NULL,
+    parked_at TEXT NOT NULL,
+    released_at TEXT,
+    FOREIGN KEY (spot_id) REFERENCES parking_spot(id)
+);
+
+-- Crowdsourced / field-checked spot tags
+CREATE TABLE IF NOT EXISTS spot_tag (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    spot_id INTEGER NOT NULL,
+    tag TEXT NOT NULL CHECK (
+        tag IN (
+            'guard_present',
+            'well_lit',
+            'narrow_lane',
+            'shaded',
+            'near_clinic_or_atm'
+        )
+    ),
+    source TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (spot_id) REFERENCES parking_spot(id)
+);
+
+-- Rule & attribute history per spot ("What changed")
+CREATE TABLE IF NOT EXISTS spot_change_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    spot_id INTEGER NOT NULL,
+    field TEXT NOT NULL,
+    old_value TEXT NOT NULL DEFAULT '',
+    new_value TEXT NOT NULL DEFAULT '',
+    changed_at TEXT NOT NULL,
+    via_report_id INTEGER,
+    FOREIGN KEY (spot_id) REFERENCES parking_spot(id)
+);
+
+-- Admin notice board with display windows
+CREATE TABLE IF NOT EXISTS notice (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    title TEXT NOT NULL,
+    body TEXT NOT NULL,
+    affected_spot_ids TEXT NOT NULL DEFAULT '[]',
+    starts_at TEXT NOT NULL,
+    ends_at TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+-- Anonymous relief counter: taps on "Open walking directions" (no personal data)
+CREATE TABLE IF NOT EXISTS direction_tap (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    spot_id INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (spot_id) REFERENCES parking_spot(id)
+);
 """
 
 
@@ -127,6 +216,82 @@ def init_db() -> None:
             conn.execute(
                 "ALTER TABLE parking_spot ADD COLUMN needs_manual_check INTEGER NOT NULL DEFAULT 0"
             )
+        if "photo_url" not in columns:
+            conn.execute("ALTER TABLE parking_spot ADD COLUMN photo_url TEXT")
+        if "checker_initials" not in columns:
+            conn.execute("ALTER TABLE parking_spot ADD COLUMN checker_initials TEXT")
+        if "access_confirmed" not in columns:
+            conn.execute(
+                "ALTER TABLE parking_spot ADD COLUMN access_confirmed INTEGER NOT NULL DEFAULT 0"
+            )
+        if "rules_read_on_site" not in columns:
+            conn.execute(
+                "ALTER TABLE parking_spot ADD COLUMN rules_read_on_site INTEGER NOT NULL DEFAULT 0"
+            )
+        if "max_stay_minutes" not in columns:
+            conn.execute("ALTER TABLE parking_spot ADD COLUMN max_stay_minutes INTEGER")
+        if "entry_hint" not in columns:
+            conn.execute("ALTER TABLE parking_spot ADD COLUMN entry_hint TEXT")
+        if "entry_photo_url" not in columns:
+            conn.execute("ALTER TABLE parking_spot ADD COLUMN entry_photo_url TEXT")
+        if "partner_token" not in columns:
+            conn.execute("ALTER TABLE parking_spot ADD COLUMN partner_token TEXT")
+
+        # Ensure every spot has a partner_token
+        missing_tokens = conn.execute(
+            "SELECT id FROM parking_spot WHERE partner_token IS NULL OR partner_token = ''"
+        ).fetchall()
+        for row in missing_tokens:
+            sid = int(row["id"])
+            conn.execute(
+                "UPDATE parking_spot SET partner_token = ? WHERE id = ?",
+                (f"partner-lane-{sid}", sid),
+            )
+
+        # Migrate report table if created before 'add_tag' / proposed_tag / note existed
+        rep_sql_row = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='report'"
+        ).fetchone()
+        rep_sql = str(rep_sql_row["sql"]) if rep_sql_row and rep_sql_row["sql"] else ""
+        if "'add_tag'" not in rep_sql:
+            conn.execute("PRAGMA foreign_keys = OFF;")
+            conn.execute("ALTER TABLE report RENAME TO report_legacy;")
+            conn.execute(
+                """
+                CREATE TABLE report (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    spot_id INTEGER NOT NULL,
+                    type TEXT NOT NULL CHECK (
+                        type IN (
+                            'full',
+                            'access_blocked',
+                            'rule_changed',
+                            'details_incorrect',
+                            'open',
+                            'add_tag'
+                        )
+                    ),
+                    device_id TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    review_status TEXT NOT NULL DEFAULT 'pending' CHECK (
+                        review_status IN ('pending', 'approved', 'rejected')
+                    ),
+                    proposed_tag TEXT,
+                    note TEXT,
+                    FOREIGN KEY (spot_id) REFERENCES parking_spot(id)
+                );
+                """
+            )
+            conn.execute(
+                """
+                INSERT INTO report (id, spot_id, type, device_id, created_at, review_status)
+                SELECT id, spot_id, type, device_id, created_at, review_status
+                FROM report_legacy;
+                """
+            )
+            conn.execute("DROP TABLE report_legacy;")
+            conn.execute("PRAGMA foreign_keys = ON;")
+
         conn.commit()
 
 

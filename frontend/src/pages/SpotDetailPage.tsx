@@ -9,27 +9,39 @@ import {
   AlertCircle,
   AlertTriangle,
   ArrowLeft,
+  ArrowRight,
   Bookmark,
   Car,
   CheckCircle2,
   Clock,
+  Compass,
   ExternalLink,
   Flag,
   Footprints,
   HelpCircle,
+  History,
   Info,
   Loader2,
+  Megaphone,
   RotateCcw,
   Scale,
   Share2,
+  Tag,
   ThumbsUp,
+  WifiOff,
 } from "lucide-react";
 import {
+  API_BASE_URL,
   fetchSpotById,
   RateLimitError,
+  recordDirectionTap,
   SpotNotFoundError,
   submitConfirmation,
 } from "../lib/api";
+import {
+  readCachedSpotDetail,
+  saveCachedSpotDetail,
+} from "../lib/offlineCache";
 import { getAnonymousDeviceId } from "../lib/deviceId";
 import {
   formatAbsoluteTime,
@@ -47,6 +59,8 @@ import {
 import { DemoDataBadge } from "../components/DemoDataBanner";
 import {
   ConfidenceBadge,
+  FreshnessTierBadge,
+  OccupiedBadge,
   RuleStateBadge,
 } from "../components/RuleAndConfidenceBadges";
 import { StatusBadge } from "../components/StatusBadge";
@@ -79,6 +93,7 @@ export function SpotDetailPage() {
   const [errorMessage, setErrorMessage] = useState<string>("");
   const [reloadCount, setReloadCount] = useState<number>(0);
   const [confirmBusy, setConfirmBusy] = useState<boolean>(false);
+  const [offlineSyncedAt, setOfflineSyncedAt] = useState<string | null>(null);
 
   useEffect(() => {
     if (!id) {
@@ -90,10 +105,15 @@ export function SpotDetailPage() {
     setLoadState("loading");
     setErrorMessage("");
 
-    fetchSpotById(id, controller.signal)
+    fetchSpotById(id, controller.signal, {
+      lat: activeOrigin.lat,
+      lng: activeOrigin.lng,
+    })
       .then((data) => {
         setSpot(data.spot);
         setOrigin(activeOrigin ?? data.origin);
+        setOfflineSyncedAt(null);
+        saveCachedSpotDetail(data.spot);
         setLoadState("ready");
       })
       .catch((err: unknown) => {
@@ -102,6 +122,13 @@ export function SpotDetailPage() {
         }
         if (err instanceof SpotNotFoundError) {
           setLoadState("not_found");
+          return;
+        }
+        const cached = readCachedSpotDetail(id);
+        if (cached) {
+          setSpot(cached.spot);
+          setOfflineSyncedAt(cached.syncedAt);
+          setLoadState("ready");
           return;
         }
         setErrorMessage(
@@ -116,6 +143,28 @@ export function SpotDetailPage() {
       controller.abort();
     };
   }, [id, reloadCount, activeOrigin]);
+
+  useEffect(() => {
+    if (!id) return;
+    const refreshSilently = () => {
+      if (document.visibilityState !== "visible") return;
+      fetchSpotById(id)
+        .then((data) => {
+          setSpot(data.spot);
+        })
+        .catch(() => {
+          // Ignore transient background refresh errors
+        });
+    };
+    window.addEventListener("lanespot:occupancy-changed", refreshSilently);
+    window.addEventListener("focus", refreshSilently);
+    const interval = window.setInterval(refreshSilently, 10_000);
+    return () => {
+      window.removeEventListener("lanespot:occupancy-changed", refreshSilently);
+      window.removeEventListener("focus", refreshSilently);
+      window.clearInterval(interval);
+    };
+  }, [id]);
 
   async function handleConfirmAccurate() {
     if (!spot || confirmBusy) return;
@@ -180,22 +229,22 @@ export function SpotDetailPage() {
     }
   }
 
-  function handleParkHere() {
+  async function handleParkHere() {
     if (!spot) return;
     if (parked && parked.spot_id === spot.id) {
-      clearParking();
+      await clearParking();
       showToast({
         variant: "success",
-        title: "Park timer stopped",
-        message: "Cleared from this device.",
+        title: "Spot released",
+        message: "This spot is no longer shown as occupied by you.",
       });
       return;
     }
-    startParking(spot);
+    await startParking(spot);
     showToast({
       variant: "success",
-      title: "Park timer started",
-      message: `Saved ${spot.name} on this device. Check the My parking bar above.`,
+      title: "Marked as occupied",
+      message: `${spot.name} is now shown as occupied to everyone until you leave.`,
     });
   }
 
@@ -353,6 +402,25 @@ export function SpotDetailPage() {
         )}
       </nav>
 
+      {/* Offline cached notice */}
+      {offlineSyncedAt && (
+        <aside
+          role="status"
+          className="mb-4 flex items-center gap-2 rounded-2xl border px-4 py-3 text-sm font-bold"
+          style={{
+            backgroundColor: "var(--color-status-recent-bg)",
+            borderColor: "var(--color-demo-banner-border)",
+            color: "var(--color-status-recent-text)",
+          }}
+        >
+          <WifiOff className="h-4 w-4 shrink-0" aria-hidden="true" />
+          <span>
+            Offline cache · Last synced {formatRelativeTime(offlineSyncedAt)} (
+            {formatAbsoluteTime(offlineSyncedAt)})
+          </span>
+        </aside>
+      )}
+
       {/* Shared lane summary banner when opened from a shared link */}
       {isSharedView && spot && (
         <aside
@@ -497,17 +565,41 @@ export function SpotDetailPage() {
             </div>
 
             <div className="mt-3 flex flex-wrap items-center gap-2">
+              {spot.is_occupied && (
+                <OccupiedBadge label={spot.occupancy_label || "Occupied"} />
+              )}
               <StatusBadge status={spot.status} label={spot.status_label} />
               <RuleStateBadge
                 kind={spot.rule_state_kind}
                 minutesUntil={spot.rule_minutes_until}
                 ruleText={spot.rule_state_text}
               />
+              <FreshnessTierBadge
+                tier={spot.freshness_tier}
+                label={spot.freshness_label}
+              />
               <ConfidenceBadge
                 level={spot.confidence_level}
                 label={spot.confidence_label}
               />
             </div>
+
+            {spot.photo_url && (
+              <figure className="mt-4 mb-0">
+                <img
+                  src={`${API_BASE_URL}${spot.photo_url}`}
+                  alt={`On-site field-check photo of ${spot.name}`}
+                  className="max-h-64 w-full rounded-2xl border object-cover"
+                  style={{ borderColor: "var(--color-border-subtle)" }}
+                />
+                <figcaption
+                  className="mt-1 text-xs font-medium"
+                  style={{ color: "var(--color-text-secondary)" }}
+                >
+                  On-site photo captured during team field check
+                </figcaption>
+              </figure>
+            )}
 
             <p className="mt-3 mb-0 inline-flex items-center gap-2 font-semibold">
               <Footprints className="h-5 w-5 shrink-0" aria-hidden="true" />
@@ -519,6 +611,104 @@ export function SpotDetailPage() {
                 from {origin.name} (estimate)
               </span>
             </p>
+
+            {/* Active admin notices during display window */}
+            {spot.active_notices && spot.active_notices.length > 0 && (
+              <div className="mt-4 space-y-2">
+                {spot.active_notices.map((notice) => (
+                  <aside
+                    key={notice.id}
+                    aria-label="Lane notice"
+                    className="flex items-start gap-2 rounded-xl border px-4 py-3"
+                    style={{
+                      backgroundColor: "var(--color-demo-banner-bg)",
+                      borderColor: "var(--color-demo-banner-border)",
+                      color: "var(--color-demo-text)",
+                    }}
+                  >
+                    <Megaphone
+                      className="mt-0.5 h-5 w-5 shrink-0"
+                      aria-hidden="true"
+                    />
+                    <div>
+                      <p className="m-0 font-extrabold">{notice.title}</p>
+                      <p className="mt-0.5 mb-0 text-sm">{notice.body}</p>
+                    </div>
+                  </aside>
+                ))}
+              </div>
+            )}
+
+            {/* Occupied alert visible to everyone */}
+            {spot.is_occupied && (
+              <div
+                role="status"
+                className="mt-4 flex items-start gap-2 rounded-xl border-2 px-4 py-3"
+                style={{
+                  backgroundColor: "var(--color-status-full-bg)",
+                  borderColor: "var(--color-status-full-marker)",
+                  color: "var(--color-status-full-text)",
+                }}
+              >
+                <AlertCircle
+                  className="mt-0.5 h-5 w-5 shrink-0"
+                  aria-hidden="true"
+                />
+                <div>
+                  <p className="m-0 font-extrabold">
+                    This parking spot is currently occupied
+                  </p>
+                  <p className="mt-0.5 mb-0 text-sm font-semibold">
+                    {isParkedHere
+                      ? "You marked yourself parked here — tap 'I left' when you pull out."
+                      : spot.occupied_since
+                        ? `${spot.occupancy_label} · since ${formatRelativeTime(spot.occupied_since)}. Try another nearby side lane.`
+                        : "Reported full. Try another nearby side lane."}
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {/* Smart alternate when spot is reported_full or restricted_now */}
+            {spot.alternate_spot && (
+              <aside
+                aria-labelledby="smart-alt-heading"
+                className="mt-4 rounded-2xl border-2 p-4"
+                style={{
+                  backgroundColor: "var(--color-status-open-bg)",
+                  borderColor: "var(--color-header-bg)",
+                  color: "var(--color-status-open-text)",
+                }}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h2
+                    id="smart-alt-heading"
+                    className="m-0 inline-flex items-center gap-1.5 text-base font-extrabold"
+                  >
+                    <Compass className="h-5 w-5 shrink-0" aria-hidden="true" />
+                    <span>Try next best lane</span>
+                  </h2>
+                  {spot.alternate_spot.is_demo && <DemoDataBadge />}
+                </div>
+                <p className="mt-2 mb-1 text-lg font-extrabold">
+                  {spot.alternate_spot.name}
+                </p>
+                <p className="mt-0 mb-3 text-sm font-semibold">
+                  {spot.alternate_spot.why_recommended}
+                </p>
+                <Link
+                  to={`/spot/${spot.alternate_spot.id}`}
+                  className="tap-target inline-flex items-center justify-center gap-2 rounded-xl px-4 text-sm font-extrabold no-underline"
+                  style={{
+                    backgroundColor: "var(--color-header-bg)",
+                    color: "var(--color-header-text)",
+                  }}
+                >
+                  <span>Open alternate lane</span>
+                  <ArrowRight className="h-4 w-4 shrink-0" aria-hidden="true" />
+                </Link>
+              </aside>
+            )}
 
             {/* Stale information warning (> 3 days old) */}
             {isOlderThanThreeDays(spot.last_checked_at) && (
@@ -692,7 +882,135 @@ export function SpotDetailPage() {
                   {formatPrice(spot.price_text, spot.price_verified)}
                 </dd>
               </div>
+
+              <div className="grid grid-cols-1 gap-1 py-3 sm:grid-cols-3 sm:gap-4">
+                <dt
+                  className="font-semibold"
+                  style={{ color: "var(--color-text-secondary)" }}
+                >
+                  Reported pattern
+                </dt>
+                <dd className="m-0 sm:col-span-2">
+                  <span className="font-semibold">
+                    {spot.peak_pattern_label}
+                  </span>
+                </dd>
+              </div>
+
+              {spot.max_stay_minutes !== undefined &&
+                spot.max_stay_minutes !== null && (
+                  <div className="grid grid-cols-1 gap-1 py-3 sm:grid-cols-3 sm:gap-4">
+                    <dt
+                      className="font-semibold"
+                      style={{ color: "var(--color-text-secondary)" }}
+                    >
+                      Posted stay limit
+                    </dt>
+                    <dd className="m-0 font-semibold sm:col-span-2">
+                      Up to{" "}
+                      {spot.max_stay_minutes >= 60
+                        ? `${Math.round(spot.max_stay_minutes / 60)} hr`
+                        : `${spot.max_stay_minutes} min`}
+                    </dd>
+                  </div>
+                )}
             </dl>
+
+            {/* Spot tags with attribution */}
+            {spot.tags && spot.tags.length > 0 && (
+              <section
+                aria-labelledby="spot-tags-heading"
+                className="mt-5 rounded-2xl border p-4"
+                style={{
+                  backgroundColor: "var(--color-bg-page)",
+                  borderColor: "var(--color-border-subtle)",
+                }}
+              >
+                <h2
+                  id="spot-tags-heading"
+                  className="mt-0 mb-2 inline-flex items-center gap-1.5 text-base font-bold"
+                >
+                  <Tag className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span>Lane features &amp; tags</span>
+                </h2>
+                <ul className="m-0 list-none space-y-1.5 p-0 text-sm">
+                  {spot.tags.map((t) => (
+                    <li
+                      key={t.id}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2"
+                      style={{
+                        backgroundColor: "var(--color-bg-surface)",
+                        borderColor: "var(--color-border-subtle)",
+                      }}
+                    >
+                      <strong className="text-base">{t.label}</strong>
+                      <span style={{ color: "var(--color-text-secondary)" }}>
+                        {t.attribution}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )}
+
+            {/* Rule history ("What changed") */}
+            {spot.change_log && spot.change_log.length > 0 && (
+              <section
+                aria-labelledby="what-changed-heading"
+                className="mt-5 rounded-2xl border p-4"
+                style={{
+                  backgroundColor: "var(--color-bg-page)",
+                  borderColor: "var(--color-border-subtle)",
+                }}
+              >
+                <h2
+                  id="what-changed-heading"
+                  className="mt-0 mb-2 inline-flex items-center gap-1.5 text-base font-bold"
+                >
+                  <History className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span>What changed</span>
+                </h2>
+                <ul className="m-0 list-none space-y-2 p-0 text-sm">
+                  {spot.change_log.map((ch) => (
+                    <li
+                      key={ch.id}
+                      className="rounded-xl border px-3 py-2"
+                      style={{
+                        backgroundColor: "var(--color-bg-surface)",
+                        borderColor: "var(--color-border-subtle)",
+                      }}
+                    >
+                      <p className="m-0 font-bold">
+                        {ch.field}:{" "}
+                        {ch.old_value ? (
+                          <>
+                            <span
+                              className="line-through"
+                              style={{ color: "var(--color-text-secondary)" }}
+                            >
+                              {ch.old_value}
+                            </span>{" "}
+                            &rarr; {ch.new_value}
+                          </>
+                        ) : (
+                          ch.new_value
+                        )}
+                      </p>
+                      <p
+                        className="mt-0.5 mb-0 text-xs"
+                        style={{ color: "var(--color-text-secondary)" }}
+                      >
+                        {formatRelativeTime(ch.changed_at)} (
+                        {formatAbsoluteTime(ch.changed_at)})
+                        {ch.via_report_id
+                          ? ` · via reviewed report #${ch.via_report_id}`
+                          : ""}
+                      </p>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )}
 
             {/* Quick driver confirmation */}
             <section
@@ -770,13 +1088,62 @@ export function SpotDetailPage() {
               </p>
             </aside>
 
+            {/* Lane entry guide (positioned right above directions button) */}
+            {(spot.entry_hint || spot.entry_photo_url) && (
+              <section
+                aria-labelledby="entry-guide-heading"
+                className="mt-6 rounded-2xl border p-4"
+                style={{
+                  backgroundColor: "var(--color-bg-page)",
+                  borderColor: "var(--color-border-card)",
+                }}
+              >
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                  <h2
+                    id="entry-guide-heading"
+                    className="m-0 inline-flex items-center gap-1.5 text-base font-extrabold"
+                  >
+                    <Compass
+                      className="h-5 w-5 shrink-0"
+                      style={{ color: "var(--color-accent)" }}
+                      aria-hidden="true"
+                    />
+                    <span>Lane entry guide</span>
+                  </h2>
+                  {spot.is_demo && <DemoDataBadge />}
+                </div>
+                {spot.entry_hint && (
+                  <p className="m-0 text-base font-medium">{spot.entry_hint}</p>
+                )}
+                {spot.entry_photo_url && (
+                  <figure className="mt-3 mb-0">
+                    <img
+                      src={`${API_BASE_URL}${spot.entry_photo_url}`}
+                      alt={`Entry view of ${spot.name}`}
+                      className="max-h-56 w-full rounded-xl border object-cover"
+                      style={{ borderColor: "var(--color-border-subtle)" }}
+                    />
+                    <figcaption
+                      className="mt-1 text-xs font-medium"
+                      style={{ color: "var(--color-text-secondary)" }}
+                    >
+                      Lane entrance photo from team field check
+                    </figcaption>
+                  </figure>
+                )}
+              </section>
+            )}
+
             {/* Primary Actions */}
-            <div className="mt-6 space-y-3">
+            <div className="mt-4 space-y-3">
               <a
                 href={`https://www.google.com/maps/dir/?api=1&destination=${spot.lat},${spot.lng}&travelmode=walking`}
                 target="_blank"
                 rel="noopener noreferrer"
-                onClick={() => markDirectionsOpened(spot.id, spot.name)}
+                onClick={() => {
+                  markDirectionsOpened(spot.id, spot.name);
+                  recordDirectionTap(spot.id);
+                }}
                 className="tap-target flex w-full items-center justify-center gap-2 rounded-xl px-6 py-4 text-lg font-extrabold no-underline"
                 style={{
                   backgroundColor: "var(--color-accent)",
@@ -789,7 +1156,7 @@ export function SpotDetailPage() {
 
               <button
                 type="button"
-                onClick={handleParkHere}
+                onClick={() => void handleParkHere()}
                 className="tap-target flex w-full items-center justify-center gap-2 rounded-xl border px-6 py-3 text-base font-extrabold"
                 style={
                   isParkedHere
@@ -811,12 +1178,12 @@ export function SpotDetailPage() {
                       className="h-5 w-5 shrink-0"
                       aria-hidden="true"
                     />
-                    <span>Parked here — tap to end timer</span>
+                    <span>Parked here — tap when you leave</span>
                   </>
                 ) : (
                   <>
                     <Car className="h-5 w-5 shrink-0" aria-hidden="true" />
-                    <span>I parked here (local timer)</span>
+                    <span>I parked here (show as occupied)</span>
                   </>
                 )}
               </button>
