@@ -1,0 +1,238 @@
+@import "tailwindcss";
+@import "leaflet/dist/leaflet.css";
+
+:root {
+  /* Core palette (aligned with Figma mockup + WCAG AA dark navy text) */
+  --color-bg-page: #faf6f0;
+  --color-bg-surface: #ffffff;
+  --color-bg-surface-muted: #f3ede4;
+  --color-header-bg: #1d4631;
+  --color-header-text: #ffffff;
+  --color-header-subtext: #d7e7dd;
+
+  /* Text colors */
+  --color-text-primary: #1a2634;
+  --color-text-secondary: #435060;
+  --color-text-inverse: #ffffff;
+
+  /* Brand & action colors */
+  --color-accent: #e56b1f;
+  --color-accent-hover: #cf5c16;
+  --color-accent-text: #111a24;
+
+  /* Borders & focus */
+  --color-border-subtle: #e2d8ca;
+  --color-border-card: #d9a06c;
+  --color-focus-ring: #0f4c81;
+
+  /* Demo data pill & banner */
+  --color-demo-bg: #f6c93b;
+  --color-demo-banner-bg: #fef6d8;
+  --color-demo-banner-border: #d4a318;
+  --color-demo-text: #1a2634;
+
+  /* Status colors (always paired with icon + text) */
+  --color-status-open-bg: #e7f6ec;
+  --color-status-open-text: #14532d;
+  --color-status-open-marker: #166534;
+  --color-status-recent-bg: #fef3c7;
+  --color-status-recent-text: #78350f;
+  --color-status-full-bg: #fee2e2;
+  --color-status-full-text: #7f1d1d;
+  --color-status-full-marker: #b91c1c;
+  --color-status-unknown-bg: #e8edf2;
+  --color-status-unknown-text: #334155;
+  --color-status-unknown-marker: #475569;
+
+  /* 8px spacing grid tokens */
+  --space-1: 8px;
+  --space-2: 16px;
+  --space-3: 24px;
+  --space-4: 32px;
+  --space-6: 48px;
+}
+
+@layer base {
+  html {
+    font-size: 16px;
+    background-color: var(--color-bg-page);
+    color: var(--color-text-primary);
+  }
+
+  body {
+    margin: 0;
+    min-height: 100vh;
+    font-family:
+      system-ui,
+      -apple-system,
+      "Segoe UI",
+      Roboto,
+      "Helvetica Neue",
+      Arial,
+      sans-serif;
+    font-size: 1.0625rem; /* 17px minimum body text */
+    line-height: 1.5;
+    background-color: var(--color-bg-page);
+    color: var(--color-text-primary);
+    overflow-x: clip;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  a,
+  button,
+  input,
+  select,
+  textarea {
+    &:focus-visible {
+      outline: 3px solid var(--color-focus-ring);
+      outline-offset: 2px;
+    }
+  }
+}
+
+.tap-target {
+  min-height: 48px;
+  min-width: 48px;
+}
+
+.radio-option-card:has(input:focus-visible) {
+  outline: 3px solid var(--color-focus-ring);
+  outline-offset: 2px;
+}
+
+/* Custom Leaflet markers: icon + shape + colour (never colour alone) */
+.parkease-leaflet-icon {
+  background: transparent;
+  border: none;
+}
+
+.parkease-marker {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border: 3px solid var(--color-bg-surface);
+  color: var(--color-text-inverse);
+  box-shadow: 0 2px 6px rgba(26, 38, 52, 0.35);
+}
+
+.parkease-marker--open {
+  border-radius: 9999px; /* Circle */
+  background-color: var(--color-status-open-marker);
+}
+
+.parkease-marker--full {
+  border-radius: 6px; /* Square */
+  background-color: var(--color-status-full-marker);
+}
+
+.parkease-marker--unconfirmed {
+  border-radius: 6px;
+  transform: rotate(45deg); /* Diamond */
+  background-color: var(--color-status-unknown-marker);
+}
+
+.parkease-marker__unrotate {
+  display: inline-flex;
+  transform: rotate(-45deg);
+}
+
+.parkease-marker--origin {
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  background-color: var(--color-text-primary);
+  color: var(--color-demo-bg);
+  border: 3px solid var(--color-accent);
+}
+
+.parkease-legend-swatch {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--color-text-inverse);
+  flex-shrink: 0;
+}
+
+.parkease-origin-tooltip {
+  background-color: var(--color-text-primary);
+  color: var(--color-text-inverse);
+  border: 1px solid var(--color-accent);
+  border-radius: 8px;
+  font-weight: 700;
+  font-size: 13px;
+  padding: 4px 8px;
+  box-shadow: 0 2px 6px rgba(26, 38, 52, 0.25);
+}
+
+.parkease-origin-tooltip::before {
+  border-bottom-color: var(--color-text-primary);
+}
+
+.parkease-popup {
+  font-family: inherit;
+  color: var(--color-text-primary);
+  font-size: 15px;
+  line-height: 1.4;
+}
+
+.parkease-popup__header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.parkease-popup__demo {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 9999px;
+  font-size: 12px;
+  font-weight: 700;
+  background-color: var(--color-demo-bg);
+  color: var(--color-demo-text);
+}
+
+.parkease-popup__line {
+  margin: 4px 0 0;
+}
+
+.parkease-popup__btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-height: 48px;
+  margin-top: 10px;
+  padding: 8px 12px;
+  border: none;
+  border-radius: 10px;
+  background-color: var(--color-accent);
+  color: var(--color-accent-text);
+  font-weight: 700;
+  font-size: 15px;
+  cursor: pointer;
+}
+
+.parkease-popup__btn:focus-visible {
+  outline: 3px solid var(--color-focus-ring);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
