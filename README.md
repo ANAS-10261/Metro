@@ -2,7 +2,7 @@
 
 > *"Don't crowd the main road. Discover the parking hidden just around the corner."*
 
-A 3-hour hackathon prototype helping drivers near busy streets in **Dharampeth, Nagpur** discover nearby side-lane parking options and trust them (rules, source, freshness) before pulling off the main road.
+A hackathon prototype helping drivers near busy streets in **Dharampeth, Nagpur** discover nearby side-lane parking options and trust them (rules, source, freshness) before pulling off the main road.
 
 ## Project Structure
 
